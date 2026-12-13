@@ -58,10 +58,26 @@ func (m *mover) push(pos vec3) vec3 {
 			continue
 		}
 		a, b := m.capsule(pos)
+		// The capsule is tested at a+dir*s for s in [0, distance]. A
+		// shape whose bounds stay clear of that swept capsule's bounds
+		// cannot come within contact range, so it cannot change best.
+		// The pad is the contact range plus a margin far above float32
+		// rounding at these coordinates.
+		r := vec3{m.b.Radius, m.b.Radius, m.b.Radius}
+		lo, hi := sub(vmin(a, b), r), add(vmax(a, b), r)
+		end := scale(p.dir, p.distance)
+		lo, hi = vmin(lo, add(lo, end)), vmax(hi, add(hi, end))
+		reach := max(abs(lo[0]), abs(lo[1]), abs(lo[2]), abs(hi[0]), abs(hi[1]), abs(hi[2]))
+		e := float32(1.5*skin) + 0.01 + float32(1e-4*reach)
+		pad := vec3{e, e, e}
+		lo, hi = sub(lo, pad), add(hi, pad)
 		best := p.distance
 		var normal vec3
 		for i := p.first; i < p.end; i++ {
 			sh := &sp.dyn[i]
+			if !overlaps(lo, hi, sh.lo, sh.hi) {
+				continue
+			}
 			t := float32(0)
 			for range 32 {
 				offset := scale(p.dir, p.distance-t)
