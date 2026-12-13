@@ -157,6 +157,11 @@ func segmentBox(p, q vec3, r float32, center vec3, rot quat, half vec3) contact 
 	// the segment parameter; a fixed number of golden-section steps finds
 	// its minimum the same way every time.
 	d := sub(lq, lp)
+	if d == (vec3{}) {
+		// A sphere: the segment is one point, which madd(lp, d, t) gives
+		// bit for bit for every t the search could end on.
+		return boxContact(madd(lp, d, 0), r, center, rot, half)
+	}
 	f := func(t float32) float32 { x := madd(lp, d, t); return dist2Box(x, half) }
 	lo, hi := float32(0), float32(1)
 	const g = 0.618034
@@ -180,7 +185,12 @@ func segmentBox(p, q vec3, r float32, center vec3, rot quat, half vec3) contact 
 	if f(1) < f(t) {
 		t = 1
 	}
-	x := madd(lp, d, t)
+	return boxContact(madd(lp, d, t), r, center, rot, half)
+}
+
+// boxContact is the contact between a box and a sphere of radius r at x,
+// in the box's frame, outside it.
+func boxContact(x vec3, r float32, center vec3, rot quat, half vec3) contact {
 	c := clampBox(x, half)
 	n, l := normalize(sub(x, c))
 	return contact{dist: l - r, normal: rotate(rot, n), point: add(center, rotate(rot, c))}
