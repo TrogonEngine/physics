@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.1.0-alpha.2 - 2026-12-13
+
+### Fixed
+
+- fix: move the two-plugin benchmarks to the SDK integration tests ([7553787e](https://github.com/TrogonEngine/physics/commit/7553787e5c094af5bf7c88208d257a96fab2536c))
+
+[Full comparison](https://github.com/TrogonEngine/physics/compare/v0.1.0-alpha.1...v0.1.0-alpha.2)
+
 ## v0.1.0-alpha.1 - 2026-12-13
 
 - Answer collision queries and move characters in a core app.
