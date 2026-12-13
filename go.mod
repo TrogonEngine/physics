@@ -6,5 +6,5 @@ toolchain go1.27.1
 
 require (
 	github.com/go-gl/mathgl v1.2.0
-	github.com/trogonengine/core v0.0.0-20261213005416-e61b0515e921
+	github.com/trogonengine/core v0.0.0-20261213005801-7c5267203d27
 )
