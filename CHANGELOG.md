@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.1.0-alpha.3 - 2026-12-14
+
+### Added
+
+- feat: implement capsule casts, all-hits rays, overlaps and mesh triggers ([#7](https://github.com/TrogonEngine/physics/pull/7))
+
+[Full comparison](https://github.com/TrogonEngine/physics/compare/v0.1.0-alpha.2...v0.1.0-alpha.3)
 ## v0.1.0-alpha.2 - 2026-12-13
 
 ### Fixed
