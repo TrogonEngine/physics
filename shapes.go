@@ -354,10 +354,20 @@ func characterShape(s *shape, c *physics.CharacterBody, pos vec3) {
 	s.bounds()
 }
 
-// triggerOverlap excludes tangency. Rounded shapes use the same distance
-// test as sweeps. For two oriented boxes the separating axes are their six
+// triggerOverlap excludes tangency. A triangle belongs to a mesh, which is
+// a surface: only what crosses it overlaps. Rounded shapes use the same
+// distance test as sweeps. For two oriented boxes the separating axes are their six
 // face normals and the nine pairwise edge cross products.
 func triggerOverlap(a, b *shape) bool {
+	if a.tri {
+		switch {
+		case b.tri:
+			return triangleOverlap(a, b)
+		case b.box:
+			return triangleInBox(b, a)
+		}
+		return a.distance(b.a, b.b, b.radius).dist < 0
+	}
 	if b.tri {
 		if !a.box {
 			return b.distance(a.a, a.b, a.radius).dist < 0

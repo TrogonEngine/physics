@@ -291,17 +291,20 @@ func (p *Plugin) collider(e world.Entity) bool {
 		p.sp.kin = append(p.sp.kin, sh)
 	}
 	if sh.isMesh {
-		if c.Trigger || sh.mesh == (uuid.UUID{}) || p.reg == nil {
-			return true // not supported (see physics.ShapeMesh), or no registry
+		if sh.mesh == (uuid.UUID{}) || p.reg == nil {
+			return true // no mesh, or no registry to load it from
 		}
 		var loading bool
 		sh.rev, loading = p.meshRev(sh.mesh)
 		if loading {
 			p.sp.loading++
 		}
-		if c.Motion == physics.MotionKinematic {
+		switch {
+		case c.Trigger:
+			p.sp.trig = p.triangles(p.sp.trig, &sh)
+		case c.Motion == physics.MotionKinematic:
 			p.sp.dyn = p.triangles(p.sp.dyn, &sh)
-		} else {
+		default:
 			p.sp.scan = append(p.sp.scan, sh)
 		}
 		return true
@@ -326,8 +329,10 @@ func (p *Plugin) character(e world.Entity) bool {
 // from the last tick's into events.
 func (sp *space) triggers() {
 	sp.prev, sp.pairs = sp.pairs, sp.prev[:0]
+	mesh := false
 	for ti := range sp.trig {
 		tr := &sp.trig[ti]
+		mesh = mesh || tr.tri
 		for ci := range sp.dyn {
 			c := &sp.dyn[ci]
 			if tr.id == c.id || tr.mask&c.layer == 0 || !overlaps(tr.lo, tr.hi, c.lo, c.hi) {
@@ -340,6 +345,17 @@ func (sp *space) triggers() {
 				sp.pairs = append(sp.pairs, pair{trigger: tr.id, other: c.id})
 			}
 		}
+	}
+	if mesh {
+		// A mesh trigger is many triangles with one ID: its pairs repeat
+		// and arrive out of order.
+		slices.SortFunc(sp.pairs, func(a, b pair) int {
+			if c := compareUUID(a.trigger, b.trigger); c != 0 {
+				return c
+			}
+			return compareUUID(a.other, b.other)
+		})
+		sp.pairs = slices.Compact(sp.pairs)
 	}
 	sp.events = sp.events[:0]
 	i, j := 0, 0
@@ -441,7 +457,7 @@ func (p *Plugin) triangles(dst []shape, k *shape) []shape {
 		if m.idx[t] >= n || m.idx[t+1] >= n || m.idx[t+2] >= n {
 			continue
 		}
-		sh := shape{id: k.id, tri: true, layer: k.layer, a: at(m.idx[t]), b: at(m.idx[t+1]), c: at(m.idx[t+2])}
+		sh := shape{id: k.id, tri: true, trigger: k.trigger, layer: k.layer, mask: k.mask, a: at(m.idx[t]), b: at(m.idx[t+1]), c: at(m.idx[t+2])}
 		if _, l := normalize(cross(sub(sh.b, sh.a), sub(sh.c, sh.a))); l == 0 || !finite3(sh.a) || !finite3(sh.b) || !finite3(sh.c) {
 			continue // degenerate
 		}

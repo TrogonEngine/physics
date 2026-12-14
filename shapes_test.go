@@ -7,6 +7,8 @@ import (
 	"uuid"
 
 	"github.com/go-gl/mathgl/mgl32"
+
+	"github.com/trogonengine/core/contracts/physics"
 )
 
 func randomShapes(r *rand.Rand, n int) []shape {
@@ -217,5 +219,224 @@ func TestPlaceSphere(t *testing.T) {
 	}
 	if _, ok := sp.PlaceSphere(vec3{0, 1, 0}, vec3{-2, 0, 0}, .21, 1); ok {
 		t.Fatal("escaped initial overlap")
+	}
+}
+
+func querySpace() *space {
+	sp := &space{}
+	box := func(id byte, center, half vec3) shape {
+		s := shape{box: true, id: uuid.UUID{id}, layer: 1, center: center, half: half, rot: mgl32.QuatIdent()}
+		s.bounds()
+		return s
+	}
+	tri := func(id byte, a, b, c vec3) shape {
+		s := shape{tri: true, id: uuid.UUID{id}, layer: 2, a: a, b: b, c: c}
+		s.bounds()
+		return s
+	}
+	// A floor, a wall at x=4, and a two-triangle mesh wall at x=2.
+	sp.statics = []shape{
+		box(1, vec3{0, -.5, 0}, vec3{10, .5, 10}),
+		box(3, vec3{4, 1, 0}, vec3{.1, 1, 2}),
+		tri(5, vec3{2, 0, -2}, vec3{2, 0, 2}, vec3{2, 2, 2}),
+		tri(5, vec3{2, 0, -2}, vec3{2, 2, 2}, vec3{2, 2, -2}),
+	}
+	sp.tree.build(sp.statics)
+	capsule := shape{id: uuid.UUID{2}, layer: 1, a: vec3{6, .5, 0}, b: vec3{6, 1.5, 0}, radius: .3}
+	capsule.bounds()
+	sp.dyn = []shape{capsule}
+	zone := box(4, vec3{8, 1, 0}, vec3{.5, 1, 2})
+	zone.trigger, zone.mask = true, 1
+	sp.trig = []shape{zone}
+	return sp
+}
+
+func ids(b ...byte) []uuid.UUID {
+	out := make([]uuid.UUID, len(b))
+	for i := range b {
+		out[i] = uuid.UUID{b[i]}
+	}
+	return out
+}
+
+func TestRayCastAll(t *testing.T) {
+	sp := querySpace()
+	origin, dir := vec3{0, 1, 0}, vec3{2, 0, 0}
+	entities := func(f physics.Filter) (out []uuid.UUID) {
+		hits := sp.RayCastAll(origin, dir, 20, f, nil)
+		for i, h := range hits {
+			if i > 0 && h.Distance < hits[i-1].Distance {
+				t.Fatalf("unsorted hits %v", hits)
+			}
+			out = append(out, h.Entity)
+		}
+		return out
+	}
+	if got := entities(physics.Filter{Mask: physics.AllLayers}); !slices.Equal(got, ids(5, 3, 2)) {
+		t.Fatal("blocking hits", got)
+	}
+	if got := entities(physics.Filter{Mask: physics.AllLayers, Triggers: true}); !slices.Equal(got, ids(5, 3, 2, 4)) {
+		t.Fatal("hits with triggers", got)
+	}
+	if got := entities(physics.Filter{Mask: 1}); !slices.Equal(got, ids(3, 2)) {
+		t.Fatal("masked hits", got)
+	}
+	hits := sp.RayCastAll(origin, dir, 20, physics.Filter{Mask: 2}, nil)
+	if len(hits) != 1 || !near(hits[0].Distance, 2) || !near(hits[0].Normal[0], -1) || !near(hits[0].Point[0], 2) {
+		t.Fatal("mesh hit", hits)
+	}
+	first, _ := sp.RayCast(origin, dir, 20, physics.AllLayers)
+	if all := sp.RayCastAll(origin, dir, 20, physics.Filter{Mask: physics.AllLayers}, nil); all[0] != first {
+		t.Fatal("first of all hits differs from RayCast", all[0], first)
+	}
+	kept := sp.RayCastAll(origin, dir, 20, physics.Filter{Mask: 1}, []physics.Hit{{Distance: 99}})
+	if len(kept) != 3 || kept[0].Distance != 99 {
+		t.Fatal("dst prefix", kept)
+	}
+	if got := sp.RayCastAll(origin, vec3{}, 20, physics.Filter{Mask: 1}, nil); got != nil {
+		t.Fatal("zero direction", got)
+	}
+	buf := make([]physics.Hit, 0, 16)
+	if n := testing.AllocsPerRun(20, func() {
+		buf = sp.RayCastAll(origin, dir, 20, physics.Filter{Mask: physics.AllLayers, Triggers: true}, buf[:0])
+	}); n != 0 {
+		t.Fatal("allocations", n)
+	}
+}
+
+func TestOverlapQueries(t *testing.T) {
+	sp := querySpace()
+	all := physics.Filter{Mask: physics.AllLayers}
+	if got := sp.OverlapSphere(vec3{2.2, 1, 0}, .5, all, nil); !slices.Equal(got, ids(5)) {
+		t.Fatal("sphere across both mesh triangles", got)
+	}
+	if got := sp.OverlapSphere(vec3{2.2, 1, 0}, .5, physics.Filter{Mask: 1}, nil); len(got) != 0 {
+		t.Fatal("masked mesh", got)
+	}
+	if got := sp.OverlapSphere(vec3{3, 1, 0}, .5, all, nil); len(got) != 0 {
+		t.Fatal("free space", got)
+	}
+	if got := sp.OverlapSphere(vec3{0, .5, 0}, .5, all, nil); len(got) != 0 {
+		t.Fatal("tangent to the floor", got)
+	}
+	if got := sp.OverlapCapsule(vec3{3, 1, 0}, vec3{7.5, 1, 0}, .2, all, nil); !slices.Equal(got, ids(2, 3)) {
+		t.Fatal("capsule", got)
+	}
+	withTriggers := physics.Filter{Mask: physics.AllLayers, Triggers: true}
+	if got := sp.OverlapCapsule(vec3{3, 1, 0}, vec3{7.7, 1, 0}, .2, withTriggers, nil); !slices.Equal(got, ids(2, 3, 4)) {
+		t.Fatal("capsule with triggers", got)
+	}
+	long := vec3{1.2, .5, .1}
+	if got := sp.OverlapBox(vec3{5, .2, 0}, mgl32.QuatIdent(), long, all, nil); !slices.Equal(got, ids(1, 2, 3)) {
+		t.Fatal("box from the wall to the capsule", got)
+	}
+	turned := mgl32.QuatRotate(1.5707964, vec3{0, 1, 0})
+	if got := sp.OverlapBox(vec3{5, .2, 0}, turned, long, all, nil); !slices.Equal(got, ids(1)) {
+		t.Fatal("the same box turned between them", got)
+	}
+	if got := sp.OverlapBox(vec3{2, 1, 0}, mgl32.Quat{}, vec3{-.2, .2, .2}, all, ids(9)); !slices.Equal(got, ids(9, 5)) {
+		t.Fatal("box on the mesh after a dst prefix", got)
+	}
+	if got := sp.OverlapSphere(vec3{0, 0, 0}, 0, all, nil); got != nil {
+		t.Fatal("empty sphere", got)
+	}
+	buf := make([]uuid.UUID, 0, 16)
+	if n := testing.AllocsPerRun(20, func() {
+		buf = sp.OverlapCapsule(vec3{3, 1, 0}, vec3{7.7, 1, 0}, .2, withTriggers, buf[:0])
+		buf = sp.OverlapBox(vec3{5, .2, 0}, turned, long, all, buf[:0])
+	}); n != 0 {
+		t.Fatal("allocations", n)
+	}
+}
+
+func TestCapsuleCast(t *testing.T) {
+	sp := querySpace()
+	hit, ok := sp.CapsuleCast(vec3{0, .5, 0}, vec3{0, 1.5, 0}, .25, vec3{1, 0, 0}, 20, 1)
+	if !ok || hit.Entity != (uuid.UUID{3}) || abs(hit.Distance-3.65) > .02 || !near(hit.Normal[0], -1) {
+		t.Fatal("wall behind the masked mesh", hit, ok)
+	}
+	if hit, ok := sp.CapsuleCast(vec3{0, .5, 0}, vec3{0, 1.5, 0}, .25, vec3{1, 0, 0}, 20, physics.AllLayers); !ok || hit.Entity != (uuid.UUID{5}) {
+		t.Fatal("mesh", hit, ok)
+	}
+	if _, ok := sp.CapsuleCast(vec3{0, .5, 0}, vec3{0, 1.5, 0}, .25, vec3{-1, 0, 0}, 5, physics.AllLayers); ok {
+		t.Fatal("hit in free space")
+	}
+	sphere, _ := sp.SphereCast(vec3{0, 1, 0}, .25, vec3{1, 0, 0}, 20, 1)
+	same, _ := sp.CapsuleCast(vec3{0, 1, 0}, vec3{0, 1, 0}, .25, vec3{1, 0, 0}, 20, 1)
+	if sphere != same {
+		t.Fatal("a point capsule differs from SphereCast", sphere, same)
+	}
+}
+
+func TestTriangleOverlap(t *testing.T) {
+	flat := shape{tri: true, a: vec3{-1, 0, -1}, b: vec3{1, 0, -1}, c: vec3{0, 0, 1}}
+	through := shape{tri: true, a: vec3{0, -1, 0}, b: vec3{0, 1, 0}, c: vec3{0, 1, .5}}
+	above := shape{tri: true, a: vec3{0, .1, 0}, b: vec3{0, 1, 0}, c: vec3{0, 1, .5}}
+	touching := shape{tri: true, a: vec3{0, 0, 0}, b: vec3{0, 1, 0}, c: vec3{0, 1, .5}}
+	beside := shape{tri: true, a: vec3{3, -1, 0}, b: vec3{3, 1, 0}, c: vec3{3, 1, .5}}
+	for _, c := range []struct {
+		name string
+		s    *shape
+		want bool
+	}{{"through", &through, true}, {"above", &above, false}, {"touching", &touching, false}, {"beside", &beside, false}, {"coplanar", &flat, false}} {
+		if triggerOverlap(&flat, c.s) != c.want || triggerOverlap(c.s, &flat) != c.want {
+			t.Fatal(c.name)
+		}
+	}
+	ball := shape{a: vec3{0, .2, 0}, b: vec3{0, .2, 0}, radius: .3}
+	box := shape{box: true, center: vec3{0, .4, 0}, half: vec3{.5, .5, .5}, rot: mgl32.QuatIdent()}
+	if !triggerOverlap(&flat, &ball) || !triggerOverlap(&flat, &box) {
+		t.Fatal("mesh trigger against a sphere and a box")
+	}
+	ball.a[1], ball.b[1], box.center[1] = .4, .4, .6
+	if triggerOverlap(&flat, &ball) || triggerOverlap(&flat, &box) {
+		t.Fatal("separated from the mesh trigger")
+	}
+}
+
+func TestMeshTriggerEvents(t *testing.T) {
+	var sp space
+	tri := func(a, b, c vec3) shape {
+		s := shape{tri: true, trigger: true, id: uuid.UUID{9}, layer: 1, mask: 1, a: a, b: b, c: c}
+		s.bounds()
+		return s
+	}
+	zone := shape{box: true, trigger: true, id: uuid.UUID{8}, layer: 1, mask: 1, center: vec3{0, 1, 0}, half: vec3{3, 1, 3}, rot: mgl32.QuatIdent()}
+	zone.bounds()
+	// A box trigger, then a sheet of two triangles in the plane y = 1.
+	sp.trig = []shape{zone, tri(vec3{-2, 1, -2}, vec3{2, 1, -2}, vec3{2, 1, 2}), tri(vec3{-2, 1, -2}, vec3{2, 1, 2}, vec3{-2, 1, 2})}
+	body := func(id byte, x, y float32) shape {
+		s := shape{id: uuid.UUID{id}, layer: 1, a: vec3{x, y, x}, b: vec3{x, y + 1, x}, radius: .3}
+		s.bounds()
+		return s
+	}
+	step := func(dyn ...shape) []physics.TriggerEvent {
+		sp.dyn = dyn
+		sp.triggers()
+		return sp.events
+	}
+	event := func(trigger, other byte, phase physics.TriggerPhase) physics.TriggerEvent {
+		return physics.TriggerEvent{Trigger: uuid.UUID{trigger}, Other: uuid.UUID{other}, Phase: phase}
+	}
+	// Body 1 stands on the diagonal shared by both triangles; body 2 on one.
+	got := step(body(1, 0, .5), body(2, 1, .5))
+	want := []physics.TriggerEvent{
+		event(8, 1, physics.TriggerEnter), event(8, 2, physics.TriggerEnter),
+		event(9, 1, physics.TriggerEnter), event(9, 2, physics.TriggerEnter),
+	}
+	if !slices.Equal(got, want) {
+		t.Fatal("enter", got)
+	}
+	// Body 2 rises off the sheet but stays in the box.
+	got = step(body(1, 0, .5), body(2, 1, 1.4))
+	want = []physics.TriggerEvent{
+		event(8, 1, physics.TriggerStay), event(8, 2, physics.TriggerStay),
+		event(9, 1, physics.TriggerStay), event(9, 2, physics.TriggerExit),
+	}
+	if !slices.Equal(got, want) {
+		t.Fatal("stay and exit", got)
+	}
+	if got = step(); len(got) != 3 || got[2] != event(9, 1, physics.TriggerExit) {
+		t.Fatal("exit", got)
 	}
 }
