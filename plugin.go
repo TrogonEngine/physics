@@ -3,8 +3,9 @@
 // Package physics is the kinematic collision system (blueprint §8): static
 // colliders in a BVH, kinematic colliders and characters in a dynamic
 // list, a capsule character controller with sliding, step-up, slope limits
-// and floor snapping, ray and sphere casts, layer and mask filters, and
-// trigger enter, stay and exit events. See contracts/physics.
+// and floor snapping, ray, sphere and capsule casts, all-hits ray casts,
+// sphere, capsule and box overlaps, layer and mask filters, and trigger
+// enter, stay and exit events. See contracts/physics.
 //
 // Everything here is simulation code (//god3:sim): float products are
 // rounded before sums, nothing iterates a map, and every order that can
@@ -14,9 +15,11 @@
 // Mesh colliders take their triangles from mesh assets, through the asset
 // registry when the App has one (without it they are ignored). Their
 // static triangles join the BVH. Moving triangles stay in the dynamic list.
+// A mesh trigger's triangles join the trigger list, rebuilt every step: it
+// reports what crosses them, not what is inside the mesh.
 //
 // Not yet: a spatial hash for the dynamic list (a linear scan is faster at
-// the counts of the reference game), and trigger mesh colliders.
+// the counts of the reference game).
 package physics
 
 import (
@@ -207,7 +210,7 @@ func (p *Plugin) step(ctx *core.SystemCtx, w *core.World, s world.Store) {
 	sp.scan, sp.dyn, sp.trig, sp.loading = sp.scan[:0], sp.dyn[:0], sp.trig[:0], 0
 	s.Each(p.withColliders, p.visitCollider)
 	slices.SortFunc(sp.scan, byID)
-	slices.SortFunc(sp.trig, byID)
+	slices.SortStableFunc(sp.trig, byID) // a mesh trigger's triangles stay in index order
 	if !slices.Equal(sp.scan, sp.keys) {
 		sp.keys, sp.scan = sp.scan, sp.keys
 		p.statics(sp)
@@ -284,37 +287,45 @@ func (p *Plugin) collider(e world.Entity) bool {
 	var sh shape
 	fromCollider(&sh, c, g.Position, g.Rotation, g.Scale)
 	sh.id = p.store.ID(e)
+	p.add(c, &sh)
+	return true
+}
+
+// add files the shape sh of collider c in the step's lists.
+func (p *Plugin) add(c *physics.Collider, sh *shape) {
 	if !finite3(sh.lo) || !finite3(sh.hi) || (sh.isMesh && !finite3(sh.half)) {
-		return true // a non-finite collider is ignored (§15)
+		return // a non-finite collider is ignored (§15)
 	}
 	if !c.Trigger && c.Motion == physics.MotionKinematic {
-		p.sp.kin = append(p.sp.kin, sh)
+		p.sp.kin = append(p.sp.kin, *sh)
 	}
 	if sh.isMesh {
-		if c.Trigger || sh.mesh == (uuid.UUID{}) || p.reg == nil {
-			return true // not supported (see physics.ShapeMesh), or no registry
+		if sh.mesh == (uuid.UUID{}) || p.reg == nil {
+			return // no mesh, or no registry
 		}
 		var loading bool
 		sh.rev, loading = p.meshRev(sh.mesh)
 		if loading {
 			p.sp.loading++
 		}
-		if c.Motion == physics.MotionKinematic {
-			p.sp.dyn = p.triangles(p.sp.dyn, &sh)
-		} else {
-			p.sp.scan = append(p.sp.scan, sh)
+		switch {
+		case c.Trigger:
+			p.sp.trig = p.triangles(p.sp.trig, sh)
+		case c.Motion == physics.MotionKinematic:
+			p.sp.dyn = p.triangles(p.sp.dyn, sh)
+		default:
+			p.sp.scan = append(p.sp.scan, *sh)
 		}
-		return true
+		return
 	}
 	switch {
 	case c.Trigger:
-		p.sp.trig = append(p.sp.trig, sh)
+		p.sp.trig = append(p.sp.trig, *sh)
 	case c.Motion == physics.MotionKinematic:
-		p.sp.dyn = append(p.sp.dyn, sh)
+		p.sp.dyn = append(p.sp.dyn, *sh)
 	default:
-		p.sp.scan = append(p.sp.scan, sh)
+		p.sp.scan = append(p.sp.scan, *sh)
 	}
-	return true
 }
 
 func (p *Plugin) character(e world.Entity) bool {
@@ -323,21 +334,33 @@ func (p *Plugin) character(e world.Entity) bool {
 }
 
 // triggers finds this tick's trigger overlaps and turns the difference
-// from the last tick's into events.
+// from the last tick's into events. A mesh trigger is a run of triangles
+// with one ID in sp.trig, and a moving mesh a run in sp.dyn: a pair is
+// recorded once, when any of its triangles overlap.
 func (sp *space) triggers() {
 	sp.prev, sp.pairs = sp.pairs, sp.prev[:0]
-	for ti := range sp.trig {
+	for ti := 0; ti < len(sp.trig); {
 		tr := &sp.trig[ti]
+		tj, lo, hi := ti+1, tr.lo, tr.hi
+		for tj < len(sp.trig) && sp.trig[tj].id == tr.id {
+			lo, hi = vmin(lo, sp.trig[tj].lo), vmax(hi, sp.trig[tj].hi)
+			tj++
+		}
+		run := sp.trig[ti:tj]
+		ti = tj
 		for ci := range sp.dyn {
 			c := &sp.dyn[ci]
-			if tr.id == c.id || tr.mask&c.layer == 0 || !overlaps(tr.lo, tr.hi, c.lo, c.hi) {
+			if tr.id == c.id || tr.mask&c.layer == 0 || !overlaps(lo, hi, c.lo, c.hi) {
 				continue
 			}
 			if n := len(sp.pairs); n > 0 && sp.pairs[n-1].trigger == tr.id && sp.pairs[n-1].other == c.id {
 				continue
 			}
-			if triggerOverlap(tr, c) {
-				sp.pairs = append(sp.pairs, pair{trigger: tr.id, other: c.id})
+			for k := range run {
+				if overlaps(run[k].lo, run[k].hi, c.lo, c.hi) && shapesOverlap(&run[k], c) {
+					sp.pairs = append(sp.pairs, pair{trigger: tr.id, other: c.id})
+					break
+				}
 			}
 		}
 	}
@@ -441,7 +464,7 @@ func (p *Plugin) triangles(dst []shape, k *shape) []shape {
 		if m.idx[t] >= n || m.idx[t+1] >= n || m.idx[t+2] >= n {
 			continue
 		}
-		sh := shape{id: k.id, tri: true, layer: k.layer, a: at(m.idx[t]), b: at(m.idx[t+1]), c: at(m.idx[t+2])}
+		sh := shape{id: k.id, tri: true, trigger: k.trigger, layer: k.layer, mask: k.mask, a: at(m.idx[t]), b: at(m.idx[t+1]), c: at(m.idx[t+2])}
 		if _, l := normalize(cross(sub(sh.b, sh.a), sub(sh.c, sh.a))); l == 0 || !finite3(sh.a) || !finite3(sh.b) || !finite3(sh.c) {
 			continue // degenerate
 		}

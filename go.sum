@@ -1,4 +1,4 @@
 github.com/go-gl/mathgl v1.2.0 h1:v2eOj/y1B2afDxF6URV1qCYmo1KW08lAMtTbOn3KXCY=
 github.com/go-gl/mathgl v1.2.0/go.mod h1:pf9+b5J3LFP7iZ4XXaVzZrCle0Q/vNpB/vDe5+3ulRE=
-github.com/trogonengine/core v0.0.0-20261213010916-26ec47ad9a0d h1:S6UP+U2F2c1mjwNweJwzWMZX12vn8/2Ogw19BNuZnTQ=
-github.com/trogonengine/core v0.0.0-20261213010916-26ec47ad9a0d/go.mod h1:Xgz3teBFtGNYmsa78iYSgMdW5IkV7LLkfNw5L4nKEBY=
+github.com/trogonengine/core v0.1.0-alpha.1.0.20261214095141-74a9da205fdd h1:6XTjcrRIUGfjvgZ1si76/k+SkNkhNFQz00T1Eh8xLTU=
+github.com/trogonengine/core v0.1.0-alpha.1.0.20261214095141-74a9da205fdd/go.mod h1:Xgz3teBFtGNYmsa78iYSgMdW5IkV7LLkfNw5L4nKEBY=

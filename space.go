@@ -31,7 +31,8 @@ type space struct {
 	trig       []shape // trigger colliders, sorted by stable ID
 	rebuilt    uint64  // how many times the BVH was built (for tests)
 
-	cand []int32 // query scratch: statics, then len(statics)+dynamic index
+	cand []int32       // query scratch: statics, then len(statics)+dynamic index, then triggers (query)
+	hits []physics.Hit // RayCastAll scratch
 
 	pairs, prev []pair
 	events      []physics.TriggerEvent
@@ -52,7 +53,10 @@ func (sp *space) at(i int32) *shape {
 	if int(i) < len(sp.statics) {
 		return &sp.statics[i]
 	}
-	return &sp.dyn[int(i)-len(sp.statics)]
+	if j := int(i) - len(sp.statics); j < len(sp.dyn) {
+		return &sp.dyn[j]
+	}
+	return &sp.trig[int(i)-len(sp.statics)-len(sp.dyn)]
 }
 
 // candidates fills sp.cand with the blocking shapes on a layer in mask

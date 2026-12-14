@@ -354,10 +354,18 @@ func characterShape(s *shape, c *physics.CharacterBody, pos vec3) {
 	s.bounds()
 }
 
-// triggerOverlap excludes tangency. Rounded shapes use the same distance
-// test as sweeps. For two oriented boxes the separating axes are their six
-// face normals and the nine pairwise edge cross products.
-func triggerOverlap(a, b *shape) bool {
+// shapesOverlap reports whether two shapes overlap; touching does not
+// count. Rounded shapes use the same distance test as sweeps. For two
+// oriented boxes the separating axes are their six face normals and the
+// nine pairwise edge cross products. A triangle is a surface: a shape
+// wholly on one side of it, or inside a closed mesh, does not overlap it.
+func shapesOverlap(a, b *shape) bool {
+	if a.tri {
+		if b.tri {
+			return trianglesOverlap(a, b)
+		}
+		a, b = b, a
+	}
 	if b.tri {
 		if !a.box {
 			return b.distance(a.a, a.b, a.radius).dist < 0
@@ -428,6 +436,44 @@ func triangleInBox(box, tri *shape) bool {
 			if separated(cross(axis, edge)) {
 				return false
 			}
+		}
+	}
+	return true
+}
+
+// trianglesOverlap tests the two face normals, the nine edge pairs' cross
+// products and each edge crossed with its own face normal (which separates
+// coplanar triangles). Coplanar triangles only touch: a surface has no
+// thickness.
+func trianglesOverlap(s, t *shape) bool {
+	p := [3]vec3{s.a, s.b, s.c}
+	q := [3]vec3{t.a, t.b, t.c}
+	separated := func(n vec3) bool {
+		if dot(n, n) == 0 {
+			return false
+		}
+		pl, ph := dot(n, p[0]), dot(n, p[0])
+		ql, qh := dot(n, q[0]), dot(n, q[0])
+		for i := 1; i < 3; i++ {
+			x, y := dot(n, p[i]), dot(n, q[i])
+			pl, ph, ql, qh = min(pl, x), max(ph, x), min(ql, y), max(qh, y)
+		}
+		return ph <= ql || qh <= pl
+	}
+	pe := [3]vec3{sub(p[1], p[0]), sub(p[2], p[1]), sub(p[0], p[2])}
+	qe := [3]vec3{sub(q[1], q[0]), sub(q[2], q[1]), sub(q[0], q[2])}
+	pn, qn := cross(pe[0], pe[1]), cross(qe[0], qe[1])
+	if separated(pn) || separated(qn) {
+		return false
+	}
+	for i := range 3 {
+		for j := range 3 {
+			if separated(cross(pe[i], qe[j])) {
+				return false
+			}
+		}
+		if separated(cross(pn, pe[i])) || separated(cross(qn, qe[i])) {
+			return false
 		}
 	}
 	return true
