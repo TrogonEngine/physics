@@ -179,20 +179,20 @@ func TestTriggerNarrowPhase(t *testing.T) {
 	b.center = vec3{.3, 0, .3}
 	a.bounds()
 	b.bounds()
-	if !overlaps(a.lo, a.hi, b.lo, b.hi) || triggerOverlap(&a, &b) {
+	if !overlaps(a.lo, a.hi, b.lo, b.hi) || shapesOverlap(&a, &b) {
 		t.Fatal("parallel separated boxes")
 	}
 	b.center = vec3{.02, 0, .02}
-	if !triggerOverlap(&a, &b) {
+	if !shapesOverlap(&a, &b) {
 		t.Fatal("overlapping rotated boxes")
 	}
 	sphere := shape{radius: .3}
-	if !triggerOverlap(&sphere, &a) || !triggerOverlap(&a, &sphere) {
+	if !shapesOverlap(&sphere, &a) || !shapesOverlap(&a, &sphere) {
 		t.Fatal("box and sphere")
 	}
 	sphere.a = vec3{0, 1, 0}
 	sphere.b = sphere.a
-	if triggerOverlap(&sphere, &a) || triggerOverlap(&a, &sphere) {
+	if shapesOverlap(&sphere, &a) || shapesOverlap(&a, &sphere) {
 		t.Fatal("separated sphere")
 	}
 }
