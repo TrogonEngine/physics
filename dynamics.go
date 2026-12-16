@@ -34,7 +34,7 @@ type dynamics struct {
 	rebuilt             uint64 // the space.rebuilt the bodies saw last
 
 	bodies, was         []body     // by ID
-	cache, old          []manifold // by body, then bodies, obstacles and statics, each by ID
+	cache, old          []manifold // by body, then bodies, obstacles, statics and grounds, each by ID
 	obst, obstWas       []shape    // kinematic colliders and characters after the last step, by ID
 	pending             []request
 	touch, touchWas     []touching
@@ -603,6 +603,9 @@ func (d *dynamics) narrow(sp *space) {
 			with.id, with.slot = o.id, int32(len(d.slots)-1)
 			d.keep(b, i, old, with)
 		}
+		if len(sp.grounds) > 0 {
+			d.tread(sp, b, i, old, with)
+		}
 		b.count = int32(len(d.cache)) - b.first
 	}
 }
@@ -767,6 +770,9 @@ func (sp *space) meet(b *body, dir vec3, dist float32) sweepHit {
 		if m := sp.advance(p, q, b.small, dir, h.dist, uuid.UUID{}); m.hit {
 			h = m
 		}
+	}
+	if len(sp.grounds) > 0 {
+		h = sp.meetGrounds(b, p, q, r, dir, h)
 	}
 	return h
 }
