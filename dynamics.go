@@ -22,6 +22,7 @@ const (
 	maxCarry    = 2    // m, a kinematic collider that moved farther in a tick jumped
 	standingOn  = 0.7  // the cosine from which a character stands on a body
 	meetingSpan = 0.5  // the share of a body's thickness that moves untested
+	jointSpan   = 2    // and how many of them ahead a body with joints sees its contacts
 )
 
 // dynamics is the rigid-body part of a [space]: the bodies, the contacts
@@ -39,6 +40,9 @@ type dynamics struct {
 	touch, touchWas     []touching
 	contacts            []physics.ContactEvent
 	refused, refusedWas []physics.Refused
+	joints              []joint // of the last step, by ID
+	loose, looseWas     []physics.RefusedJoint
+	breaks              []physics.JointBreak
 
 	// Scratch.
 	settled  bool // nothing moved this step
@@ -58,6 +62,9 @@ type dynamics struct {
 	active   []int32 // indices in cache
 	group    []int32 // union-find over bodies
 	restless []bool  // per group
+	next     []joint // the joints as the components have them now
+	pins     []pin
+	links    []uuid.UUID // per body, what its joints keep it apart from
 }
 
 type span struct{ lo, hi vec3 }
@@ -92,6 +99,7 @@ func (d *dynamics) clone() dynamics {
 		gravity: d.gravity, gravityWas: d.gravityWas, rebuilt: d.rebuilt,
 		bodies: slices.Clone(d.bodies), cache: slices.Clone(d.cache), obst: slices.Clone(d.obst),
 		pending: slices.Clone(d.pending), touch: slices.Clone(d.touch), refused: slices.Clone(d.refused),
+		joints: slices.Clone(d.joints), loose: slices.Clone(d.loose),
 	}
 }
 
@@ -137,6 +145,28 @@ func (d *dynamics) hash(h *core.StateHasher) {
 		vec(d.pending[i].impulse)
 		vec(d.pending[i].point)
 	}
+	if len(d.joints) == 0 {
+		return
+	}
+	h.Uint64(uint64(len(d.joints)))
+	for i := range d.joints {
+		j := &d.joints[i]
+		h.UUID(j.id)
+		vec(j.pull)
+		vec(j.turn)
+		vec(j.lean)
+		h.Float32(j.motor)
+		h.Float32(j.low)
+		h.Float32(j.high)
+		for e := range j.ends {
+			if end := &j.ends[e]; end.i < 0 && end.id != (uuid.UUID{}) {
+				vec(end.at)
+				vec(end.arm)
+				h.Float32(end.rot.W)
+				vec(end.rot.V)
+			}
+		}
+	}
 }
 
 // Contacts implements [physics.Space].
@@ -175,7 +205,7 @@ func (sp *space) Wake(body uuid.UUID) {
 func (sp *space) simulate(dt float32) {
 	d := &sp.d
 	d.settled = true
-	d.contacts = d.contacts[:0]
+	d.contacts, d.breaks = d.contacts[:0], d.breaks[:0]
 	for _, r := range d.pending {
 		if b := d.find(r.body); b != nil {
 			b.asleep = false
@@ -186,11 +216,12 @@ func (sp *space) simulate(dt float32) {
 	}
 	d.pending = d.pending[:0]
 	if len(d.bodies) == 0 {
-		d.cache, d.obst = d.cache[:0], d.obst[:0]
+		d.cache, d.obst, d.joints = d.cache[:0], d.obst[:0], d.joints[:0]
 		d.events()
 		return
 	}
 	d.obstacles(sp, dt)
+	d.join(dt)
 	awake, woken := false, false
 	for i := range d.bodies {
 		b := &d.bodies[i]
@@ -206,9 +237,12 @@ func (sp *space) simulate(dt float32) {
 		return
 	}
 	d.settled = false
-	d.broad(dt, woken)
+	d.link()
+	d.broad(dt, woken || d.rouseJoined())
 	d.narrow(sp)
+	d.pinUp(dt)
 	d.solve(dt)
+	d.tear(dt)
 	d.move(sp)
 	d.rest(sp, dt)
 	d.events()
@@ -332,7 +366,11 @@ func (d *dynamics) broad(dt float32, woken bool) {
 	for i := range d.bodies {
 		b := &d.bodies[i]
 		speed := length(b.v) + float32(length(d.gravity)*abs(b.def.GravityScale)*dt)
-		b.margin = clamp(float32(speed*dt), ahead, max(ahead, float32(meetingSpan*b.small)))
+		span := float32(meetingSpan)
+		if b.joined {
+			span = jointSpan
+		}
+		b.margin = clamp(float32(speed*dt), ahead, max(ahead, float32(span*b.small)))
 	}
 	if woken {
 		d.rousePiles()
@@ -366,7 +404,7 @@ func (d *dynamics) broad(dt float32, woken bool) {
 					continue
 				}
 				sa, sb := &d.bodies[a.i].sh, &d.bodies[b.i].sh
-				if sa.layer&sb.mask != 0 && sb.layer&sa.mask != 0 {
+				if sa.layer&sb.mask != 0 && sb.layer&sa.mask != 0 && !d.apart(&d.bodies[a.i], sb.id) {
 					d.pairs = append(d.pairs, uint64(min(a.i, b.i))<<32|uint64(max(a.i, b.i)))
 				}
 			}
@@ -416,19 +454,50 @@ func (d *dynamics) rouse() bool {
 }
 
 // rousePiles wakes what is connected to an awake body by the contacts it
-// fell asleep with, so that a pile wakes at once.
+// fell asleep with or by joints, so that a pile or a chain wakes at once.
 func (d *dynamics) rousePiles() {
-	for again := true; again; {
-		again = false
-		for i := range d.bodies {
-			a := &d.bodies[i]
-			for k := a.first; k < a.first+a.count; k++ {
-				if m := &d.cache[k]; m.paired {
-					if b := d.find(m.b); b != nil && a.asleep != b.asleep {
-						a.asleep, b.asleep, again = false, false, true
-					}
+	d.single()
+	for i := range d.bodies {
+		a := &d.bodies[i]
+		for k := a.first; k < a.first+a.count; k++ {
+			if m := &d.cache[k]; m.paired {
+				if b := d.index(m.b); b >= 0 {
+					d.tie(int32(i), b)
 				}
 			}
+		}
+	}
+	d.tieJoined()
+	for i := range d.bodies {
+		if !d.bodies[i].asleep {
+			d.restless[d.root(int32(i))] = true
+		}
+	}
+	for i := range d.bodies {
+		if d.restless[d.root(int32(i))] {
+			d.bodies[i].asleep = false
+		}
+	}
+}
+
+// single makes a group of each body.
+func (d *dynamics) single() {
+	d.group, d.restless = d.group[:0], d.restless[:0]
+	for i := range d.bodies {
+		d.group, d.restless = append(d.group, int32(i)), append(d.restless, false)
+	}
+}
+
+// tie puts two bodies in one group.
+func (d *dynamics) tie(i, j int32) {
+	a, b := d.root(i), d.root(j)
+	d.group[max(a, b)] = min(a, b)
+}
+
+func (d *dynamics) tieJoined() {
+	for i := range d.joints {
+		if a, b := d.joints[i].ends[0].i, d.joints[i].ends[1].i; a >= 0 && b >= 0 {
+			d.tie(a, b)
 		}
 	}
 }
@@ -441,7 +510,8 @@ func (d *dynamics) against(axis int, widest float32) {
 		from, _ := slices.BinarySearchFunc(d.ends, s.lo[axis]-widest, func(e end, x float32) int { return cmp.Compare(e.lo[axis], x) })
 		for i := from; i < len(d.ends) && d.ends[i].lo[axis] <= s.hi[axis]; i++ {
 			e := &d.ends[i]
-			if !d.bodies[e.i].asleep && overlaps(e.lo, e.hi, s.lo, s.hi) && d.bodies[e.i].sh.mask&s.layer != 0 {
+			if !d.bodies[e.i].asleep && overlaps(e.lo, e.hi, s.lo, s.hi) && d.bodies[e.i].sh.mask&s.layer != 0 &&
+				!d.apart(&d.bodies[e.i], s.id) {
 				d.blocked = append(d.blocked, uint64(e.i)<<32|uint64(k))
 			}
 		}
@@ -525,7 +595,7 @@ func (d *dynamics) narrow(sp *space) {
 			for e = k + 1; e < len(d.one) && sp.statics[d.one[e]].id == o.id; {
 				e++
 			}
-			if o.layer&b.sh.mask == 0 {
+			if o.layer&b.sh.mask == 0 || d.apart(b, o.id) {
 				continue
 			}
 			d.found.count = 0
@@ -638,7 +708,8 @@ func (d *dynamics) fast(i int) bool {
 // axis, over the way it went: the surface itself would catch on the seams
 // of a floor it rolls on. Against what the core is in already,
 // such as a wall that a spinning rod reaches through, only its centre is
-// swept: whatever happens that stays on its side.
+// swept: whatever happens that stays on its side. So it is for a body with
+// joints, which would come apart if one were stopped for a touch.
 func (sp *space) meet(b *body, dir vec3, dist float32) sweepHit {
 	r := b.small - clamp(float32(0.25*b.small), 0.015, float32(0.5*b.small))
 	p, q := b.sh.a, b.sh.b
@@ -653,6 +724,9 @@ func (sp *space) meet(b *body, dir vec3, dist float32) sweepHit {
 		arm := scale(h.ax[long], h.h[long]-r)
 		p, q = sub(h.c, arm), add(h.c, arm)
 	}
+	if b.joined {
+		p, q = b.com, b.com
+	}
 	lo, hi := sweptBounds(p, q, r, dir, dist)
 	sp.candidates(lo, hi, b.sh.mask, b.id)
 	d := &sp.d
@@ -660,6 +734,9 @@ func (sp *space) meet(b *body, dir vec3, dist float32) sweepHit {
 	d.one, d.chars = d.one[:0], d.chars[:0]
 	for _, i := range sp.cand {
 		s := sp.at(i)
+		if d.apart(b, s.id) {
+			continue
+		}
 		if s.char && s.distance(p, q, b.small).dist > 1.5*skin {
 			d.chars = append(d.chars, i) // has no seams, and steps back from what is inside it
 			continue
@@ -708,13 +785,12 @@ func (b *body) place(sp *space, com vec3, rot quat) {
 	sh.bounds()
 }
 
-// rest puts to sleep the groups of touching bodies that have all been still
-// for long enough.
+// rest puts to sleep the groups of touching and joined bodies that have all
+// been still for long enough.
 func (d *dynamics) rest(sp *space, dt float32) {
-	d.group, d.restless = d.group[:0], d.restless[:0]
+	d.single()
 	for i := range d.bodies {
 		b := &d.bodies[i]
-		d.group, d.restless = append(d.group, int32(i)), append(d.restless, false)
 		if b.asleep {
 			continue
 		}
@@ -722,14 +798,28 @@ func (d *dynamics) rest(sp *space, dt float32) {
 		if !b.def.CanSleep || b.fixed || length(b.v)+float32(length(b.w)*b.large) > sleepSpeed {
 			b.still = 0
 		}
+		if s := &d.slots[i]; b.joined && length(s.dp)+float32(2*length(s.dq.V)*b.large) > float32(sleepSpeed*dt) {
+			b.still = 0 // a joint that was apart pulls it without leaving a speed
+		}
 	}
 	for _, k := range d.active {
 		m := &d.cache[k]
 		if m.paired {
-			a, b := d.root(m.ia), d.root(m.ib)
-			d.group[max(a, b)] = min(a, b)
+			d.tie(m.ia, m.ib)
 		} else if s := &d.slots[m.ib]; s.v != (vec3{}) || s.w != (vec3{}) {
 			d.bodies[m.ia].still = 0 // on something that moves
+		}
+	}
+	d.tieJoined()
+	for i := range d.pins {
+		k := &d.pins[i]
+		j := &d.joints[k.j]
+		a, b := &d.slots[k.s[0]], &d.slots[k.s[1]]
+		runs := j.def.Broken || k.runs(j, a, b)
+		for e := range j.ends {
+			if o := &j.ends[1-e]; j.ends[e].i >= 0 && (runs || o.v != (vec3{}) || o.w != (vec3{})) {
+				d.bodies[j.ends[e].i].still = 0
+			}
 		}
 	}
 	for i := range d.bodies {
