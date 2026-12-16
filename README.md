@@ -2,6 +2,22 @@
 
 Add `physics.New()` to a core app for collision queries and character movement. See the [physics interfaces](https://github.com/TrogonEngine/core/tree/main/contracts/physics).
 
+## 2D
+
+Package [flat](flat) is 2D collision on the XY plane for side-view and top-down games. It is a library, without a plugin or components: the game owns a `flat.Space` and a slice of `flat.Character`, and calls `Step` once a tick.
+
+```go
+var space flat.Space
+err := space.Add(tile)                           // circles, capsules, boxes, convex polygons
+err = space.Move(lift.ID, position, rotation)    // carries and pushes during the next step
+hero.Velocity[1] -= gravity * dt                 // gravity stays with the game
+err = space.Step(dt, characters)                 // OnFloor, OnWall, OnCeiling, Velocity
+hit, ok := space.RayCast(origin, dir, 50, mask)  // also Cast, RayCastAll, CastAll, Overlap
+events := space.Events()                         // trigger enter, stay, exit; also Crushed
+```
+
+Characters slide, climb slopes and steps, snap to the floor, ride and get pushed by moving colliders, and pass one-way platforms from below or on `DropThrough`. Movement is swept, moving colliders included, so speed does not cause tunnelling. Results depend on IDs, not on the order of calls, and a step allocates nothing. There are no rigid bodies. See the [example](flat/example_test.go).
+
 Go 1.27.1 · `GOWORK=off CGO_ENABLED=0 go test -short ./...`
 
 [Trogon SDK](https://github.com/TrogonEngine/trogon) · No project-wide license selected.
