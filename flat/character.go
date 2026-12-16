@@ -10,6 +10,7 @@ import (
 	"github.com/go-gl/mathgl/mgl32"
 
 	"github.com/trogonengine/core/contracts/physics"
+	"github.com/trogonengine/core/exact"
 )
 
 // Character is an upright box, capsule or circle that [Space.Step] moves.
@@ -202,7 +203,7 @@ func (m *mover) run() {
 	far := max(math.Abs(start[0]), math.Abs(start[1]))
 	m.slop = clamp(far/(1<<23), 1e-4, skin/2)
 	// A slope authored at MaxSlope is a floor, whatever its rounding.
-	m.cosMax = math.Cos(min(float64(c.MaxSlope)+0.005, math.Pi/2))
+	m.cosMax = exact.Cos(min(float64(c.MaxSlope)+0.005, math.Pi/2))
 	m.drop = c.DropThrough
 	m.walking = c.OnFloor && !c.TopDown && !m.drop && c.Velocity[1] <= 0
 	m.snap = m.walking
@@ -366,7 +367,8 @@ func (m *mover) walk(v, motion vec) vec {
 func (m *mover) land(dx float64) {
 	reach := 2 * skin
 	if m.snap && m.c.SnapLength > 0 {
-		reach += max(float64(m.c.SnapLength), float64(dx*math.Tan(float64(m.c.MaxSlope))))
+		sin, cos := exact.Sincos(float64(m.c.MaxSlope))
+		reach += max(float64(m.c.SnapLength), float64(dx*(sin/cos)))
 	}
 	h := m.sweep(vec{0, -1}, reach, -1)
 	if !h.hit {
@@ -406,5 +408,5 @@ func (m *mover) stand(i int32, n vec) {
 
 // foot is the middle of the character's bottom.
 func (m *mover) foot() vec {
-	return vec{m.pos[0] + (m.hull.lo[0]+m.hull.hi[0])/2, m.pos[1] + m.hull.lo[1]}
+	return vec{m.pos[0] + float64((m.hull.lo[0]+m.hull.hi[0])/2), m.pos[1] + m.hull.lo[1]}
 }

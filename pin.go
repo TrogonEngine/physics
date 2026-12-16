@@ -6,6 +6,7 @@ import (
 	"math"
 
 	"github.com/trogonengine/core/contracts/physics"
+	"github.com/trogonengine/core/exact"
 )
 
 // The joints in the contact solver. They are solved before the contacts in
@@ -137,7 +138,7 @@ type spring struct{ speed, stretch, drop float32 }
 // springOf is softness, but for the damping that the steps themselves add
 // to a slow spring.
 func springOf(hertz, damp, h float32) spring {
-	turn := float32(2*math.Pi*hertz) * h
+	turn := float32(float32(2*math.Pi*hertz) * h)
 	a := float32(turn * (float32(2*damp) + turn - min(turn, 0.1)))
 	return spring{speed: a / (1 + a), stretch: float32(turn*turn) / (h * (1 + a)), drop: 1 / (1 + a)}
 }
@@ -325,7 +326,7 @@ func (k *pin) aim(j *joint, a, b *slot) {
 		c := dot(u, to)
 		n, l := normalize(cross(u, to))
 		k.tip, k.tipAxis = turnRow(a, b, n), n
-		k.tipGap = def.Swing - float32(math.Atan2(float64(l), float64(c)))
+		k.tipGap = def.Swing - float32(exact.Atan2(float64(l), float64(c)))
 		if l < 1e-6 {
 			k.tip.mass = 0
 		}
@@ -349,7 +350,7 @@ func (k *pin) aim(j *joint, a, b *slot) {
 
 // twist is the angle of a rotation about X, from minus to plus half a turn.
 func twist(q quat) float32 {
-	return float32(2 * math.Atan2(float64(q.V[0]), float64(q.W)))
+	return float32(2 * exact.Atan2(float64(q.V[0]), float64(q.W)))
 }
 
 // turning is what a pair shows to a turn in any direction.

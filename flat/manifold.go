@@ -119,7 +119,7 @@ func (m *manifold) meet(b *hull, bp vec, a *hull, ap vec, n vec, sep, margin flo
 					continue
 				}
 				// Halfway between the two surfaces.
-				m.pts[m.count] = touchPoint{p: madd(p, n, -side*(inc.r+gap/2)), gap: gap}
+				m.pts[m.count] = touchPoint{p: madd(p, n, -side*(inc.r+float64(gap/2))), gap: gap}
 				m.count++
 			}
 		}
@@ -135,7 +135,7 @@ func (m *manifold) meet(b *hull, bp vec, a *hull, ap vec, n vec, sep, margin flo
 			at, side, r = add(bp, u), -1, b.r
 		}
 	}
-	m.pts[0] = touchPoint{p: madd(at, n, -side*(r+sep/2)), gap: sep}
+	m.pts[0] = touchPoint{p: madd(at, n, -side*(r+float64(sep/2))), gap: sep}
 	m.count = 1
 }
 

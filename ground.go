@@ -214,7 +214,7 @@ type way struct{ x0, x1, z0, z1 float64 }
 func wayOf(o, d vec3, dist, pad float32) way {
 	dist = min(dist, math.MaxFloat32) // times 0 is 0
 	x, z, p := float64(o[0]), float64(o[2]), float64(pad)
-	dx, dz := float64(d[0])*float64(dist), float64(d[2])*float64(dist)
+	dx, dz := float64(float64(d[0])*float64(dist)), float64(float64(d[2])*float64(dist))
 	return way{min(x, x+dx) - p, max(x, x+dx) + p, min(z, z+dz) - p, max(z, z+dz) + p}
 }
 

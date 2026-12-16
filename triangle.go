@@ -105,12 +105,12 @@ func rayTriangle(o, d vec3, maxDist float32, a, b, c vec3) (float32, vec3, bool)
 	}
 	inv := 1 / det
 	tv := sub(o, a)
-	u := dot(tv, pv) * inv
+	u := float32(dot(tv, pv) * inv)
 	if u < 0 || u > 1 {
 		return 0, vec3{}, false
 	}
 	qv := cross(tv, e1)
-	v := dot(d, qv) * inv
+	v := float32(dot(d, qv) * inv)
 	if v < 0 || u+v > 1 {
 		return 0, vec3{}, false
 	}
