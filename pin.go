@@ -18,7 +18,7 @@ import (
 // substep, unlike those of a contact, for a joint turns a long way.
 
 const (
-	jointRate = 60 // Hz, the stiffness of the soft push
+	jointRate = 60 // Hz, the stiffness of the soft push; less where joints meet
 	jointDamp = 2  // and its damping ratio
 	maxPull   = 10 // m/s or rad/s, how fast a joint that is apart closes
 	maxDamp   = 1e3
@@ -32,7 +32,7 @@ type pin struct {
 	// At the start of the step: from B's anchor to A's, the arms, the frames.
 	apart0, ra0, rb0 vec3
 	fa0, fb0         quat
-	hard             soft
+	hard, held       soft // of the limits, and of what holds the two together
 	spring           spring
 	most             float32 // the motor's impulse in a substep
 	framed, pointed  bool    // the frames and the anchors count
@@ -212,7 +212,16 @@ func (k *pin) prepare(d *dynamics, j *joint, h float32) {
 	a, b := &j.ends[0].from, &j.ends[1].from
 	k.ra0, k.rb0 = arm[0], arm[1]
 	k.apart0 = add(sub(a.at, b.at), sub(a.arm, b.arm))
+	// Where more than two joints meet, a pass leaves more of the push behind
+	// than the next one takes back, and a tree of bodies would speed up.
+	meet := int32(2)
+	for e := range j.ends {
+		if i := j.ends[e].i; i >= 0 {
+			meet = max(meet, d.knots[i])
+		}
+	}
 	k.hard = softness(min(jointRate, 0.25/h), jointDamp, h)
+	k.held = softness(min(jointRate*2/float32(meet), 0.25/h), jointDamp, h)
 	k.most = float32(def.MaxForce * h)
 	mid := float32(0)
 	k.pointed = def.Kind == physics.JointFixed || def.Kind == physics.JointBall || def.Kind == physics.JointHinge
@@ -448,6 +457,10 @@ func (k *pin) solve(j *joint, a, b *slot, h float32, push bool) {
 		}
 		d.stop(&k.axis, &k.way, -1, def.Max-k.x, h, s, &j.high)
 	}
+	held := s
+	if push {
+		held = k.held
+	}
 	switch def.Kind {
 	case physics.JointBall:
 		if def.Limited {
@@ -456,22 +469,22 @@ func (k *pin) solve(j *joint, a, b *slot, h float32, push bool) {
 			j.lean = scale(k.tipAxis, -acc)
 		}
 	case physics.JointHinge:
-		k.sides.solve(&d, s, &j.turn)
+		k.sides.solve(&d, held, &j.turn)
 	case physics.JointFixed, physics.JointSlider:
-		c := add(sub(d.wa, d.wb), atMost(scale(k.err, s.rate), maxPull))
-		p := sub(scale(k.lock.solve(c), -s.mass), scale(j.turn, s.impulse))
+		c := add(sub(d.wa, d.wb), atMost(scale(k.err, held.rate), maxPull))
+		p := sub(scale(k.lock.solve(c), -held.mass), scale(j.turn, held.impulse))
 		j.turn = add(j.turn, p)
 		wring(&d, a, b, p)
 	}
 	switch {
 	case k.pointed:
 		c := sub(add(d.va, cross(d.wa, k.ra)), add(d.vb, cross(d.wb, k.rb)))
-		c = add(c, atMost(scale(k.off, s.rate), maxPull))
-		p := sub(scale(k.point.solve(c), -s.mass), scale(j.pull, s.impulse))
+		c = add(c, atMost(scale(k.off, held.rate), maxPull))
+		p := sub(scale(k.point.solve(c), -held.mass), scale(j.pull, held.impulse))
 		j.pull = add(j.pull, p)
 		k.tug(&d, a, b, p)
 	case def.Kind == physics.JointSlider:
-		k.sides.solve(&d, s, &j.pull)
+		k.sides.solve(&d, held, &j.pull)
 	}
 	d.keep(a, b)
 }

@@ -168,7 +168,8 @@ func (p *Plugin) syncBodies() {
 		if w.asleep && b.sh != w.sh { // what rested on it or against it
 			d.stir = append(d.stir, boundsOf(&w.sh))
 		}
-		if b.sh != w.sh || b.def != w.def || d.gravity != d.gravityWas || sp.rebuilt != d.rebuilt {
+		// One that was put to sleep stays where it is, wherever it was before.
+		if (w.asleep && b.sh != w.sh) || b.def != w.def || d.gravity != d.gravityWas || sp.rebuilt != d.rebuilt {
 			b.asleep = false
 		}
 	}
