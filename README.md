@@ -1,8 +1,20 @@
 # Trogon Physics
 
-Add `physics.New()` to a core app for collision queries, character movement and rigid bodies. See the [physics interfaces](https://github.com/TrogonEngine/core/tree/main/contracts/physics).
+Collision queries, characters and rigid bodies in 3D, plus a separate 2D library. Other modules use it through the [physics contract](https://github.com/TrogonEngine/core/tree/main/contracts/physics) in Core.
 
-An entity with a `physics.collider` (box, sphere or capsule) and a `physics.body` is dynamic: it falls, slides, bounces, stacks and sleeps. Static, kinematic and mesh colliders and characters block it. A world's `physics.Space` has its gravity, impulses, contact events and `Refused`, the bodies it could not simulate and why. Nothing resists rolling, so raise `angular_damping` on balls that should come to rest and sleep soon.
+[Guide](https://trogonengine.github.io/guide/#physics) · [All modules](https://trogonengine.github.io/#modules) · [Changelog](CHANGELOG.md)
+
+## Install
+
+```sh
+go get github.com/trogonengine/physics@latest
+```
+
+Needs Go 1.27 or later.
+
+## 3D
+
+Add `physics.New()` to a Core app. An entity with a `physics.collider` (box, sphere or capsule) and a `physics.body` is dynamic: it falls, slides, bounces, stacks and sleeps. Static, kinematic and mesh colliders and characters block it. A world's `physics.Space` has its gravity, impulses, contact events and `Refused`, the bodies it could not simulate and why. Nothing resists rolling, so raise `angular_damping` on balls that should come to rest and sleep soon.
 
 ## Joints
 
@@ -55,12 +67,14 @@ hits := space.Contacts()                          // enter, stay, exit, with the
 
 Bodies have mass, friction, restitution and damping, stack, fall asleep and wake. They collide with everything above: moving colliders and one-way platforms, triggers report them, and fast ones do not pass thin walls. Characters stop bodies, push them with at most `Push` newtons, and ride on them. A space without bodies costs and does what it did before. See the [example with bodies](flat/body_example_test.go).
 
-Go 1.27.1 · `GOWORK=off CGO_ENABLED=0 go test -short ./...`
+## Test
 
-[Trogon SDK](https://github.com/TrogonEngine/trogon) · No project-wide license selected.
+```sh
+GOWORK=off CGO_ENABLED=0 go test -short ./...
+```
 
-## Releases
+## Releases and license
 
-This module has its own [version](VERSION). A release tag must match that file. The [SDK](https://github.com/TrogonEngine/trogon) tests compatible updates before adopting them.
+Trogon is before 1.0, so a release can change an API or a file format in place. Each module has its own [version](VERSION) and tag. The [SDK](https://github.com/TrogonEngine/trogon) tests updates before it adopts them. See the [release policy](https://github.com/TrogonEngine/trogon/blob/main/docs/versions.md).
 
-[Changelog](CHANGELOG.md) · [Release policy](https://github.com/TrogonEngine/trogon/blob/main/docs/versions.md)
+No license has been chosen for this module yet.
