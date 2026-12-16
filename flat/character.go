@@ -24,6 +24,12 @@ import (
 //
 // Characters block each other. They do not push or carry each other: one
 // on the head of another is an obstacle to the lift below them.
+//
+// A [Body] that runs into a character stops, whatever its weight. A
+// character that walks into one pushes it, up to its own Velocity and with a
+// force of at most Push; it feels nothing of the push but that the body is
+// in its way. With the same force it stands on a body, and the body carries
+// it.
 type Character struct {
 	ID    uuid.UUID // unique in the space, and not zero
 	Shape Shape
@@ -40,6 +46,9 @@ type Character struct {
 	// also the steepest ceiling.
 	MaxSlope   float32
 	SnapLength float32
+	// Push is the most force, in N, with which the character pushes bodies
+	// and weighs on the one it stands on. With 0 it moves none.
+	Push float32
 	// TopDown turns the floor off: no steps, snapping or riding, every
 	// surface is a wall, and Y is a direction like X.
 	TopDown bool
@@ -69,10 +78,10 @@ type Character struct {
 
 // DefaultCharacter is a new Character: a box 0.6 m wide and 1.8 m tall
 // with its origin at the feet, that climbs 0.35 m steps and 45 degree
-// slopes.
+// slopes, and pushes one default [Body] over the floor but not two.
 func DefaultCharacter() Character {
 	return Character{Shape: Box(mgl32.Vec2{0.3, 0.9}).Offset(mgl32.Vec2{0, 0.9}), Layer: 1, Mask: physics.AllLayers,
-		StepHeight: 0.35, MaxSlope: math.Pi / 4, SnapLength: 0.2}
+		StepHeight: 0.35, MaxSlope: math.Pi / 4, SnapLength: 0.2, Push: 600}
 }
 
 func (c *Character) check(dt float32) error {
@@ -92,10 +101,10 @@ func (c *Character) check(dt float32) error {
 	if !inRange(c.Velocity) || !inRange(mgl32.Vec2{c.Velocity[0] * dt, c.Velocity[1] * dt}) {
 		return fail(fmt.Errorf("velocity %v is not finite and within %v", c.Velocity, maxCoord))
 	}
-	for _, f := range [3]struct {
+	for _, f := range [4]struct {
 		name   string
 		v, max float32
-	}{{"step height", c.StepHeight, maxCoord}, {"max slope", c.MaxSlope, 1.57}, {"snap length", c.SnapLength, maxCoord}} {
+	}{{"step height", c.StepHeight, maxCoord}, {"max slope", c.MaxSlope, 1.57}, {"snap length", c.SnapLength, maxCoord}, {"push", c.Push, maxCoord}} {
 		if !(f.v >= 0 && f.v <= f.max) {
 			return fail(fmt.Errorf("%s %v is not from 0 to %v", f.name, f.v, f.max))
 		}
@@ -205,7 +214,7 @@ func (m *mover) run() {
 	c.OnFloor, c.OnWall, c.OnCeiling, c.DropThrough = false, false, false, false
 	c.FloorNormal, c.WallNormal, c.FloorVelocity, c.Floor = mgl32.Vec2{}, mgl32.Vec2{}, mgl32.Vec2{}, uuid.UUID{}
 
-	if len(m.s.moved) > 0 {
+	if len(m.s.moved) > 0 || m.s.dyn != nil {
 		if !c.TopDown {
 			m.ride(floor)
 		}

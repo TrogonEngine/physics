@@ -9,11 +9,12 @@ import (
 	"github.com/trogonengine/core/contracts/physics"
 )
 
-// Step advances the space by dt seconds. It carries and pushes characters
-// with the kinematic colliders that moved, moves each by its velocity, and
-// finds trigger overlaps. Characters move one after the other by ID, each
-// an obstacle to the rest, and their fields change in place. One that is
-// not in the list any more leaves the space.
+// Step advances the space by dt seconds. It moves the bodies, which push
+// and are pushed, then carries and pushes characters with the kinematic
+// colliders that moved and the bodies they stand on, moves each by its
+// velocity, and finds trigger overlaps. Characters move one after the other
+// by ID, each an obstacle to the rest, and their fields change in place. One
+// that is not in the list any more leaves the space.
 //
 // It fails, and changes nothing, when dt is not positive or a character is
 // malformed. Once the lists have grown it allocates nothing.
@@ -26,6 +27,9 @@ func (s *Space) Step(dt float32, characters []Character) error {
 	slices.SortFunc(s.moved, s.compare)
 	for k, i := range s.moved {
 		s.items[i].rank = k
+	}
+	if s.dyn != nil {
+		s.simulate(float64(dt), characters)
 	}
 	for _, k := range s.order {
 		c := &characters[k]
@@ -47,6 +51,9 @@ func (s *Space) Step(dt float32, characters []Character) error {
 		it.prior, it.was, it.moved = it.pos, it.angle, false
 	}
 	s.moved = s.moved[:0]
+	if s.dyn != nil {
+		s.settle()
+	}
 	return nil
 }
 
@@ -64,6 +71,9 @@ func (s *Space) list(dt float32, characters []Character) error {
 			return err
 		}
 		if i, ok := s.byID[c.ID]; ok && !s.items[i].character {
+			if s.items[i].body > 0 {
+				return fmt.Errorf("flat: character %s: a body has that ID", c.ID)
+			}
 			return fmt.Errorf("flat: character %s: a collider has that ID", c.ID)
 		}
 		s.order = append(s.order, int32(k))
@@ -126,6 +136,9 @@ func (s *Space) triggers() {
 	for _, i := range s.solid {
 		it := &s.items[i]
 		s.entered(i, []vec{it.prior, it.pos})
+	}
+	if s.dyn != nil {
+		s.sense()
 	}
 	// A trigger that moves over something at rest is found from its side:
 	// entered walks the trigger's bounds where it ends, not its way there.

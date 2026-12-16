@@ -1,6 +1,9 @@
 package flat
 
-import "testing"
+import (
+	"math/rand/v2"
+	"testing"
+)
 
 // tileMap is 10,000 tiles: a 1,000 m level of hills and ceilings, ten
 // tiles deep, with the top row rising and falling by 0.25 m steps.
@@ -76,4 +79,57 @@ func BenchmarkMoveTile(b *testing.B) {
 			b.Fatal(err)
 		}
 	}
+}
+
+// BenchmarkBodies is one step of 1,000 bodies: 100 stacks of ten crates on
+// a floor of tiles, kept awake, and the same asleep.
+func BenchmarkBodies(b *testing.B) {
+	for _, awake := range []bool{true, false} {
+		b.Run(map[bool]string{true: "awake", false: "asleep"}[awake], func(b *testing.B) {
+			s := space(b, tiles(1, -10, 0, 220)...)
+			if err := s.SetGravity(v2{0, -9.81}); err != nil {
+				b.Fatal(err)
+			}
+			for i := range 1000 {
+				if err := s.AddBody(crate(1000+i, v2{float32(i/10) * 2, .5 + float32(i%10)}, func(b *Body) { b.CanSleep = !awake })); err != nil {
+					b.Fatal(err)
+				}
+			}
+			for range 120 {
+				step(b, s)
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				if err := s.Step(dt, nil); err != nil {
+					b.Fatal(err)
+				}
+			}
+			if p := get(b, s, 1999).Position; !nearV(p, v2{198, 9.5}, .2) {
+				b.Fatalf("the last stack fell: %v", p)
+			}
+		})
+	}
+}
+
+// BenchmarkPile is one step of 1,000 bodies of all shapes that lie in a
+// heap between two walls, all awake.
+func BenchmarkPile(b *testing.B) {
+	r := rand.New(rand.NewPCG(1, 2))
+	s := yard(b, append(tiles(1, -16, 0, 32), rect(90, -17, 0, -16, 80), rect(91, 16, 0, 17, 80)))
+	for i := range 1000 {
+		c := crate(1000+i, v2{float32(i%25)*1.2 - 14.4, 1 + float32(i/25)*1.2}, shaped(randomShape(r, 1)), func(b *Body) { b.CanSleep = false })
+		if err := s.AddBody(c); err != nil {
+			b.Fatal(err)
+		}
+	}
+	for range 400 {
+		step(b, s)
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		if err := s.Step(dt, nil); err != nil {
+			b.Fatal(err)
+		}
+	}
+	b.ReportMetric(float64(len(s.Contacts())), "contacts")
 }

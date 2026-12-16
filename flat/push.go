@@ -14,7 +14,9 @@ import (
 // moves it with its floor, and shove then runs each collider along its way
 // against the character's, in the collider's frame, so neither can pass
 // the other at any speed. Until its turn, a collider is in nobody's way:
-// the front of a wall of tiles does not stop what the back pushes.
+// the front of a wall of tiles does not stop what the back pushes. Bodies
+// have moved before the characters, and stopped at them: the character rides
+// on one, and all are obstacles where they ended.
 
 // ride moves the character with the point of the floor under its feet.
 // What stands in the way stops it: the floor then slips away below, or
@@ -37,7 +39,7 @@ func (m *mover) ride(floor uuid.UUID) {
 		if l < 1e-9 {
 			return
 		}
-		h := m.sweep(d, l, -1)
+		h := m.sweep(d, l, i)
 		m.pos = madd(m.pos, d, h.t)
 		if !h.hit {
 			return
@@ -144,7 +146,7 @@ func (m *mover) push(i int32, n vec, depth float64) bool {
 	if depth <= skin {
 		return true
 	}
-	if it := &m.s.items[i]; it.Motion == Kinematic && !it.character {
+	if it := &m.s.items[i]; it.Motion == Kinematic && !it.character && it.body == 0 {
 		m.crush(it.ID, m.s.items[obstacle].ID)
 	}
 	return false
