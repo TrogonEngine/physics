@@ -16,6 +16,20 @@ Needs Go 1.27 or later.
 
 Add `physics.New()` to a Core app. An entity with a `physics.collider` (box, sphere or capsule) and a `physics.body` is dynamic: it falls, slides, bounces, stacks and sleeps. Static, kinematic and mesh colliders and characters block it. A world's `physics.Space` has its gravity, impulses, contact events and `Refused`, the bodies it could not simulate and why. Nothing resists rolling, so raise `angular_damping` on balls that should come to rest and sleep soon.
 
+### Terrain
+
+Terrain is a set of grounds: grids of heights that gameplay adds and removes around the players, apart from the entities. Grounds that share their edge samples have no seam.
+
+```go
+err := space.SetGround(chunk, physics.Ground{ // also replaces it; RemoveGround takes it away
+	Origin: mgl32.Vec3{64, 0, 0}, Spacing: 1, Width: 33, Depth: 33,
+	Heights: heights, // row by row along X, kept: do not change them afterwards
+	Layer:   1,
+})
+```
+
+Characters, bodies and every query see a change at once, and bodies over it wake. A ground is solid from its surface down without end, so whatever gets below comes up again, and a cave needs a place with no ground over it. Where no other ground joins on, its sides are walls. What a query costs depends on the cells near it, not on the size of the ground. Grounds are in checkpoints and in the state hash, not in world files. See the [example](example_ground_test.go).
+
 ## Joints
 
 A `physics.joint` connects its entity to another one, or to the world when `other` is zero. One of the two is a rigid body; the rest, static, kinematic, a character or an empty entity, holds it and may carry it along. An entity has one joint, so a body that needs more has them on the entities at their other ends, or on child entities of its own.

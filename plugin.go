@@ -25,6 +25,10 @@
 // solver) and dynamics.go (the step that ties them together). Joints are in
 // joint.go (from and to the components) and pin.go (in the solver).
 //
+// Terrain is in ground.go (the grounds of a space, and rays), soil.go (the
+// surface near a query), groundtouch.go, groundsweep.go and groundbody.go.
+// Grounds are in none of the lists above.
+//
 // Not yet: a spatial hash for the dynamic list (a linear scan is
 // faster at the counts of the reference game).
 package physics
@@ -198,6 +202,7 @@ func (sp *space) hash(h *core.StateHasher) {
 		h.UUID(pr.other)
 	}
 	sp.d.hash(h)
+	sp.hashGrounds(h)
 }
 
 func byID(a, b shape) int { return compareUUID(a.id, b.id) }

@@ -201,6 +201,12 @@ func (m *mover) depenetrate(pos vec3, onFloor *bool, floorN *vec3) vec3 {
 				deepest, found = c, true
 			}
 		}
+		if len(m.sp.grounds) > 0 {
+			c, _, ok := m.sp.groundDistance(p, q, m.b.Radius, 0, m.b.Mask)
+			if ok && c.dist < -1e-5 && (!found || c.dist < deepest.dist) {
+				deepest, found = c, true
+			}
+		}
 		if !found {
 			break
 		}

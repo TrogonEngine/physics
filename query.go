@@ -64,6 +64,9 @@ func (sp *space) RayCastAll(origin, dir mgl32.Vec3, maxDist float32, f physics.F
 			sp.hits = append(sp.hits, physics.Hit{Entity: s.id, Point: madd(origin, d, t), Normal: n, Distance: t})
 		}
 	}
+	if len(sp.grounds) > 0 {
+		sp.hits = sp.rayGroundsAll(origin, d, maxDist, f.Mask, sp.hits)
+	}
 	// Stable: equal entity and distance keep the cast order.
 	slices.SortStableFunc(sp.hits, byEntityThenDistance)
 	first := len(dst)
@@ -138,7 +141,10 @@ func (sp *space) overlap(q *shape, f physics.Filter, dst []uuid.UUID) []uuid.UUI
 			dst = append(dst, s.id)
 		}
 	}
-	// The three lists are each in ID order; merge them, and drop an entity
+	if len(sp.grounds) > 0 {
+		dst = sp.overlapGrounds(q, f.Mask, dst)
+	}
+	// The lists are each in ID order; merge them, and drop an entity
 	// found in two (a collider and a character on one entity).
 	found := dst[first:]
 	slices.SortFunc(found, compareUUID)

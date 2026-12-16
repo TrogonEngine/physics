@@ -142,6 +142,10 @@ func (p *Plugin) syncBodies() {
 	}
 	d.bodies, d.was = d.was[:0], d.bodies
 	d.stir = d.stir[:0]
+	for i := range sp.ploughed {
+		d.stir = append(d.stir, sp.ploughed[i].span)
+	}
+	sp.ploughed = sp.ploughed[:0]
 	if len(p.refs) == 0 && len(d.was) == 0 {
 		return
 	}
