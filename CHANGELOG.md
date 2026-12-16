@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.1.0-alpha.4 - 2026-12-16
+
+### Added
+
+- feat: simulate rigid bodies ([#11](https://github.com/TrogonEngine/physics/pull/11))
+- feat: add 2D collision and characters in package flat ([#10](https://github.com/TrogonEngine/physics/pull/10))
+
+[Full comparison](https://github.com/TrogonEngine/physics/compare/v0.1.0-alpha.3...v0.1.0-alpha.4)
+
 ## v0.1.0-alpha.3 - 2026-12-14
 
 ### Added
