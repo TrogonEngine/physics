@@ -12,7 +12,7 @@ import (
 // (warm starting), solves the contacts with a soft push that takes out
 // penetration, moves the bodies, and solves again without the push, so
 // that the push leaves no speed behind. Contacts are solved in stable-ID
-// order.
+// order, after the joints (pin.go).
 
 const (
 	substeps = 4
@@ -136,9 +136,10 @@ func (d *duo) push(r *row, u *vec3, j float32) {
 // soft is a spring and damper as the solver uses it.
 type soft struct{ rate, mass, impulse float32 }
 
-func softness(hertz, h float32) soft {
+// softness is a spring of a frequency and a damping ratio, for steps of h.
+func softness(hertz, damp, h float32) soft {
 	omega := float32(2 * math.Pi * hertz)
-	a1 := 2*contactDamp + float32(h*omega)
+	a1 := float32(2*damp) + float32(h*omega)
 	a2 := float32(h * omega * a1)
 	a3 := 1 / (1 + a2)
 	return soft{rate: omega / a1, mass: a2 * a3, impulse: a3}
@@ -249,12 +250,17 @@ func (m *manifold) rebound(a, b *slot) {
 func (d *dynamics) solve(dt float32) {
 	h := dt / substeps
 	rate := min(contactRate, 0.25/h)
-	moving, still := softness(rate, h), softness(2*rate, h)
+	moving, still := softness(rate, contactDamp, h), softness(2*rate, contactDamp, h)
 	for _, i := range d.active {
 		m := &d.cache[i]
 		m.prepare(&d.slots[m.ia], &d.slots[m.ib])
 	}
+	d.aim()
 	pass := func(push bool) {
+		for i := range d.pins {
+			k := &d.pins[i]
+			k.solve(&d.joints[k.j], &d.slots[k.s[0]], &d.slots[k.s[1]], h, push)
+		}
 		for _, i := range d.active {
 			m := &d.cache[i]
 			s := moving
@@ -274,6 +280,10 @@ func (d *dynamics) solve(dt float32) {
 			s.v = scale(madd(s.v, d.gravity, float32(b.def.GravityScale*h)), 1/(1+float32(b.def.LinearDamping*h)))
 			s.w = scale(s.w, 1/(1+float32(b.def.AngularDamping*h)))
 		}
+		for i := range d.pins {
+			k := &d.pins[i]
+			k.warmStart(&d.joints[k.j], &d.slots[k.s[0]], &d.slots[k.s[1]])
+		}
 		for _, i := range d.active {
 			m := &d.cache[i]
 			m.warmStart(&d.slots[m.ia], &d.slots[m.ib])
@@ -290,11 +300,18 @@ func (d *dynamics) solve(dt float32) {
 			}
 			if i < len(d.bodies) {
 				d.bodies[i].turn(s, h)
+				if d.bodies[i].joined {
+					d.bodies[i].refresh(s)
+				}
 			} else {
 				s.dq = spin(s.dq, s.w, h)
 			}
 		}
+		d.aim()
 		pass(false)
+		for i := range d.pins {
+			d.pins[i].feel(&d.joints[d.pins[i].j])
+		}
 		for _, i := range d.active {
 			m := &d.cache[i]
 			for k := range m.count {
@@ -314,6 +331,14 @@ func (d *dynamics) solve(dt float32) {
 			c := &m.pts[k]
 			c.friction = madd(scale(m.t1, c.f1), m.t2, c.f2)
 		}
+	}
+}
+
+// aim brings the joints to where the bodies are.
+func (d *dynamics) aim() {
+	for i := range d.pins {
+		k := &d.pins[i]
+		k.aim(&d.joints[k.j], &d.slots[k.s[0]], &d.slots[k.s[1]])
 	}
 }
 
