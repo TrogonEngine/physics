@@ -64,6 +64,7 @@ type dynamics struct {
 	restless []bool  // per group
 	next     []joint // the joints as the components have them now
 	pins     []pin
+	knots    []int32     // how many joints hold each body; scratch
 	links    []uuid.UUID // per body, what its joints keep it apart from
 }
 
@@ -257,6 +258,9 @@ func (d *dynamics) obstacles(sp *space, dt float32) {
 	for i, k := 0, 0; i < len(sp.dyn); i++ {
 		for k < len(d.bodies) && compareUUID(d.bodies[k].id, sp.dyn[i].id) < 0 {
 			k++
+		}
+		if sp.dyn[i].layer == 0 {
+			continue // nothing meets it, so it wakes nothing either
 		}
 		if k == len(d.bodies) || d.bodies[k].id != sp.dyn[i].id {
 			d.obst = append(d.obst, sp.dyn[i])

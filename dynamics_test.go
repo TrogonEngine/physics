@@ -843,3 +843,46 @@ func BenchmarkBodies(b *testing.B) {
 func meshes(g uuid.UUID, m *assets.Mesh) *physicsplugin.MeshPlugin {
 	return physicsplugin.NewMeshes(map[uuid.UUID]*assets.Mesh{g: m})
 }
+
+// Gameplay may put a body to sleep where it is, in the middle of a move, and
+// those that a joint holds to it.
+func TestPutToSleep(t *testing.T) {
+	sc := newScene(t)
+	sc.floor()
+	a := sc.body(1, vec3{0, 3, 0}, ident(), cube(.2), nil)
+	b := sc.body(2, vec3{.4, 3, 0}, ident(), cube(.2), nil)
+	j := add[physics.Joint](sc, b, physics.JointComponentID)
+	*j = physics.DefaultJoint()
+	j.Kind, j.Other, j.Anchor, j.OtherAnchor = physics.JointBall, id(1), vec3{-.2, 0, 0}, vec3{.2, 0, 0}
+	sc.tick(20)
+	at := [2]world.Transform{*sc.xf(a), *sc.xf(b)}
+	for _, e := range []world.Entity{a, b} {
+		r := sc.rigid(e)
+		r.LinearVelocity, r.AngularVelocity, r.Sleeping = vec3{}, vec3{}, true
+	}
+	sc.tick(30)
+	if got := [2]world.Transform{*sc.xf(a), *sc.xf(b)}; got != at {
+		t.Errorf("at %v, want %v", got, at)
+	}
+	sc.sp.Wake(id(1))
+	sc.tick(60)
+	if y := sc.pos(b)[1]; y > 1 {
+		t.Errorf("awake, the joined one is still at %v m", y)
+	}
+}
+
+// What moves on no layer wakes nobody.
+func TestNothingWakesNobody(t *testing.T) {
+	sc := newScene(t)
+	sc.floor()
+	e := sc.body(1, vec3{0, .5, 0}, ident(), cube(.5), nil)
+	ghost := sc.character(2, vec3{3, 0, 0})
+	sc.char(ghost).Layer, sc.char(ghost).Mask = 0, 0
+	sc.tick(120)
+	for k := range 60 {
+		sc.xf(ghost).Position = vec3{1 - float32(k)*.03, 0, 0}
+		if sc.tick(1); !sc.rigid(e).Sleeping {
+			t.Fatalf("awake at step %d", k)
+		}
+	}
+}

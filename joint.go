@@ -234,7 +234,8 @@ func (d *dynamics) join(dt float32) {
 			} else if now.i < 0 {
 				now.follow(&old.pose, dt)
 			}
-			stir = stir || now.id != old.id || now.pose != old.pose
+			moved := now.pose != old.pose && (now.i < 0 || d.bodies[now.i].slept) // by someone else
+			stir = stir || now.id != old.id || moved
 		}
 		if same {
 			j.pull, j.turn, j.lean, j.motor, j.low, j.high = was.pull, was.turn, was.lean, was.motor, was.low, was.high
@@ -316,6 +317,15 @@ func (d *dynamics) rouseJoined() bool {
 func (d *dynamics) pinUp(dt float32) {
 	d.pins = d.pins[:0]
 	still := int32(len(d.slots) - 1)
+	d.knots = slices.Grow(d.knots[:0], len(d.bodies))[:len(d.bodies)]
+	clear(d.knots)
+	for i := range d.joints {
+		for _, end := range d.joints[i].ends {
+			if end.i >= 0 && d.joints[i].def.Kind != physics.JointDistance {
+				d.knots[end.i]++
+			}
+		}
+	}
 	for i := range d.joints {
 		j := &d.joints[i]
 		if b := max(j.ends[0].i, j.ends[1].i); d.bodies[b].asleep {

@@ -52,7 +52,30 @@ err := hinge.Attach(door, world.IdentityGlobal())                       // at re
 
 Springs and position motors take a `frequency` and a `damping` ratio, whatever the masses. Over `break_force` or `break_torque` a joint sets `broken` and is in `Space.Breaks` for that tick; clear `broken` to mend it. The two ends pass through each other unless `collide` is set. Joined bodies sleep and wake together. `Space.RefusedJoints` has the joints that could not be solved and why.
 
-Joints are a little soft: a chain stays within 1% of its length with a weight of ten links at its end, and stretches more beyond that. Ball joints have no friction, so give the parts of a ragdoll some `angular_damping`. See the [example](example_joint_test.go).
+Joints are a little soft: a chain stays within 1% of its length with a weight of ten links at its end, and stretches more beyond that. Ball joints have no friction, so give the parts of a ragdoll some `angular_damping`. Where more than two joints meet in a body, they close more slowly. See the [example](example_joint_test.go).
+
+## Ragdolls
+
+Package [ragdoll](ragdoll) lets a character fall like a person: it hands its pose to jointed bodies, and takes it back when it gets up. A character is an entity with a `physics.ragdoll`, and the entities of its joints below it, whatever moves them. A `ragdoll.Doll` says which joints have a body, how heavy it is and how far it bends. `Humanoid` makes one for a person from the rest pose and the names of the joints; for any other skeleton, say it bone by bone. What does not hold together is refused by the joint's name.
+
+```go
+person, err := ragdoll.Humanoid(joints) // or ragdoll.Doll{...}
+plugin := ragdoll.New(ragdoll.Config{
+	Dolls:  map[string]ragdoll.Doll{"person": person},
+	Joints: jointsOf,                    // the entities, in the order of the doll
+	After:  []string{"characters.perform"}, // what writes their transforms
+})
+
+dolls, _ := ragdoll.Of(w)
+err = dolls.Fall(guard, ragdoll.Blow{Impulse: push, Point: hit})
+if dolls.Asleep(guard) {
+	lie, err := dolls.Rise(guard, time.Second) // back or face; ErrNoRoom, ErrNoGround: it stays down
+}
+```
+
+The bodies begin with the speeds of the bones. While the character is down, its joints and its root follow them, and its `physics.character` collides with nothing. To get up, the root stands on the ground under the pelvis, or a step aside, and the pose blends into what the animation writes. `Put` stands it elsewhere at once. A query that hits a body finds the character in its `physics.ragdoll_part`. The root has the same scale on every axis, from 0.01 to 100. See the [example](example_ragdoll_test.go).
+
+A person let go lies still after two to three seconds on flat ground. On a slope of 30 degrees it takes four as a rule, but one that rolls can take more than 15. At rest a joint is as a rule within 0.05 rad of its limits; a hard landing bends it further for a moment.
 
 ## 2D
 

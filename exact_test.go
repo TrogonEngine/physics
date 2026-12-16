@@ -8,5 +8,5 @@ import (
 
 // The same step gives the same bits on every processor.
 func TestSameOnEveryProcessor(t *testing.T) {
-	exacttest.Check(t, []string{".", "./flat"})
+	exacttest.Check(t, []string{".", "./flat", "./ragdoll"})
 }
