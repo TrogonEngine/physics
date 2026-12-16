@@ -2,7 +2,7 @@
 
 Collision queries, characters and rigid bodies in 3D, plus a separate 2D library. Other modules use it through the [physics contract](https://github.com/TrogonEngine/core/tree/main/contracts/physics) in Core.
 
-[Guide](https://trogonengine.github.io/guide/#physics) · [All modules](https://trogonengine.github.io/#modules) · [Changelog](CHANGELOG.md)
+[Documentation](https://trogonengine.github.io/docs/physics/) · [All modules](https://trogonengine.github.io/docs/#modules) · [Changelog](CHANGELOG.md)
 
 ## Install
 
