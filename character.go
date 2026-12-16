@@ -3,10 +3,10 @@
 package physics
 
 import (
-	"math"
 	"uuid"
 
 	"github.com/trogonengine/core/contracts/physics"
+	"github.com/trogonengine/core/exact"
 )
 
 // mover moves one character body through the space.
@@ -34,7 +34,7 @@ func (m *mover) floor(n vec3) bool { return n[1] >= m.cosMax }
 // where it ends. It updates the body's Velocity, OnFloor and FloorNormal.
 func (m *mover) move(pos vec3, dt float32) vec3 {
 	b := m.b
-	m.cosMax = float32(math.Cos(float64(clamp(b.MaxSlope, 0, 1.5707964))))
+	m.cosMax = float32(exact.Cos(float64(clamp(b.MaxSlope, 0, 1.5707964))))
 	wasOnFloor := b.OnFloor
 	onFloor, floorN := false, vec3{}
 

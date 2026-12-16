@@ -264,7 +264,7 @@ func (s *Space) obstacles(dt float64, characters []Character) {
 func (s *Space) carried(c *Character, it *item, dt float64) (move vec, floor uuid.UUID) {
 	if i, ok := s.byID[c.Floor]; ok && !c.TopDown {
 		f := &s.items[i]
-		foot := vec{it.pos[0] + (it.hull.lo[0]+it.hull.hi[0])/2, it.pos[1] + it.hull.lo[1]}
+		foot := vec{it.pos[0] + float64((it.hull.lo[0]+it.hull.hi[0])/2), it.pos[1] + it.hull.lo[1]}
 		switch {
 		case f.body > 0:
 			b := &s.dyn.bodies[f.body-1]

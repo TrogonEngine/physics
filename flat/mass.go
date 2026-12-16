@@ -67,9 +67,9 @@ func (s *Shape) area() (float64, weight) {
 	case kindCapsule:
 		p, q := wide(s.v[0]), wide(s.v[1])
 		l := length(sub(q, p))
-		caps, box := math.Pi*rr, 2*r*l
+		caps, box := float64(math.Pi*rr), float64(2*r*l)
 		// A half disc's centre is 4r/3π from its straight side.
-		h := l / 2
+		h := float64(l / 2)
 		i := float64(caps*(float64(rr/2)+float64(h*h)+float64(2*h*(4*r/(3*math.Pi))))) +
 			float64(box*(float64(4*rr)+float64(l*l))/12)
 		return caps + box, weight{inertia: i, center: scale(add(p, q), 0.5)}
@@ -80,7 +80,7 @@ func (s *Shape) area() (float64, weight) {
 	area, first, second := 0.0, vec{}, 0.0
 	for i := 1; i < int(s.n)-1; i++ {
 		e, f := sub(wide(s.v[i]), o), sub(wide(s.v[i+1]), o)
-		a := cross(e, f) / 2
+		a := float64(cross(e, f) / 2)
 		area += a
 		first = madd(first, add(e, f), a/3)
 		second += float64(a / 6 * (dot(e, e) + dot(e, f) + dot(f, f)))
@@ -124,7 +124,7 @@ func spun(a float64) rotation {
 		-1.38888888888730564116e-3, 4.16666666666665929218e-2} {
 		q = float64(q*z) + c
 	}
-	c := 1 - z/2 + float64(float64(z*z)*q)
+	c := 1 - float64(z/2) + float64(float64(z*z)*q)
 	switch int(k) & 3 {
 	case 1:
 		s, c = c, -s

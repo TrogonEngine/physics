@@ -4,12 +4,12 @@ package physics
 
 import (
 	"log/slog"
-	"math"
 	"slices"
 	"uuid"
 
 	"github.com/trogonengine/core/contracts/physics"
 	"github.com/trogonengine/core/contracts/world"
+	"github.com/trogonengine/core/exact"
 )
 
 // body is one rigid body during a step. The space keeps the last step's
@@ -204,7 +204,7 @@ func (p *Plugin) load(e world.Entity, b *body) {
 		h := b.sh.half
 		b.small, b.large = min(h[0], h[1], h[2]), length(h)
 	} else {
-		b.small, b.large = b.sh.radius, b.sh.radius+length(sub(b.sh.b, b.sh.a))/2
+		b.small, b.large = b.sh.radius, b.sh.radius+float32(length(sub(b.sh.b, b.sh.a))/2)
 	}
 	b.setVelocity(rb.LinearVelocity, rb.AngularVelocity)
 	b.asleep = rb.Sleeping && rb.CanSleep && b.v == (vec3{}) && b.w == (vec3{})
@@ -440,5 +440,5 @@ func rotationOf(a, b quat, dt float32) vec3 {
 	if l < 1e-7 {
 		return vec3{}
 	}
-	return scale(axis, float32(2*math.Atan2(float64(l), float64(q.W)))/dt)
+	return scale(axis, float32(2*exact.Atan2(float64(l), float64(q.W)))/dt)
 }

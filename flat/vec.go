@@ -6,6 +6,8 @@ import (
 	"math"
 
 	"github.com/go-gl/mathgl/mgl32"
+
+	"github.com/trogonengine/core/exact"
 )
 
 // vec is a working vector. Inputs and results are float32; the solver
@@ -57,7 +59,7 @@ type rotation struct{ c, s float64 }
 // rotate returns the rotation by angle. A float32 quarter turn misses the
 // axis by 4e-8; it is snapped, so tiles turned by quarters stay square.
 func rotate(angle float64) rotation {
-	s, c := math.Sincos(angle)
+	s, c := exact.Sincos(angle)
 	switch {
 	case math.Abs(s) < 1e-6:
 		s, c = 0, math.Copysign(1, c)
