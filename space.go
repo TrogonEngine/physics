@@ -27,7 +27,7 @@ type space struct {
 	scan       []shape // this tick's static colliders, compared with keys
 	loading    int     // mesh colliders whose mesh is not loaded yet
 	tree       bvh
-	dyn        []shape // kinematic colliders and characters, sorted by stable ID
+	dyn        []shape // kinematic colliders, characters and rigid bodies, sorted by stable ID
 	trig       []shape // trigger colliders, sorted by stable ID
 	rebuilt    uint64  // how many times the BVH was built (for tests)
 
@@ -36,6 +36,8 @@ type space struct {
 
 	pairs, prev []pair
 	events      []physics.TriggerEvent
+
+	d dynamics // rigid bodies
 }
 
 type pair struct{ trigger, other uuid.UUID }
@@ -99,11 +101,22 @@ func (sp *space) sweep(p, q vec3, r float32, dir vec3, maxDist float32, mask uin
 	return sp.sweepExcept(p, q, r, dir, maxDist, mask, ignore, uuid.UUID{})
 }
 func (sp *space) sweepExcept(p, q vec3, r float32, dir vec3, maxDist float32, mask uint32, ignore, pusher uuid.UUID) sweepHit {
+	lo, hi := sweptBounds(p, q, r, dir, maxDist)
+	sp.candidates(lo, hi, mask, ignore)
+	return sp.advance(p, q, r, dir, maxDist, pusher)
+}
+
+// sweptBounds is the bounds of a sweep, with the skin around them.
+func sweptBounds(p, q vec3, r float32, dir vec3, maxDist float32) (lo, hi vec3) {
 	end := scale(dir, maxDist)
 	pad := vec3{r + skin, r + skin, r + skin}
-	lo := sub(vmin(vmin(p, q), vmin(add(p, end), add(q, end))), pad)
-	hi := add(vmax(vmax(p, q), vmax(add(p, end), add(q, end))), pad)
-	sp.candidates(lo, hi, mask, ignore)
+	lo = sub(vmin(vmin(p, q), vmin(add(p, end), add(q, end))), pad)
+	hi = add(vmax(vmax(p, q), vmax(add(p, end), add(q, end))), pad)
+	return lo, hi
+}
+
+// advance is a sweep against the shapes in sp.cand but pusher's.
+func (sp *space) advance(p, q vec3, r float32, dir vec3, maxDist float32, pusher uuid.UUID) sweepHit {
 	t := float32(0)
 	for range 32 {
 		gap := maxDist - t
@@ -198,6 +211,7 @@ func (sp *space) capture() (func() error, error) {
 		statics: slices.Clone(sp.statics), keys: slices.Clone(sp.keys),
 		dyn: slices.Clone(sp.dyn), trig: slices.Clone(sp.trig), loading: sp.loading,
 		pairs: slices.Clone(sp.pairs), rebuilt: sp.rebuilt,
+		d: sp.d.clone(),
 	}
 	return func() error {
 		*sp = saved
@@ -208,6 +222,7 @@ func (sp *space) capture() (func() error, error) {
 		sp.dyn = slices.Clone(saved.dyn)
 		sp.trig = slices.Clone(saved.trig)
 		sp.pairs = slices.Clone(saved.pairs)
+		sp.d = saved.d.clone()
 		sp.tree.build(sp.statics)
 		return nil
 	}, nil

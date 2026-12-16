@@ -15,8 +15,10 @@ type shape struct {
 	box     bool
 	tri     bool // a triangle a-b-c
 	trigger bool
+	char    bool // a character
 	layer   uint32
-	mask    uint32 // a trigger's mask
+	mask    uint32 // a trigger's or a rigid body's mask
+	turn    quat   // a kinematic collider's rotation, whatever its shape
 	// Box.
 	center vec3
 	rot    quat
@@ -347,7 +349,7 @@ func fromCollider(s *shape, c *physics.Collider, pos vec3, rot quat, scl vec3) {
 // characterShape builds the capsule of a character body whose feet are at
 // pos.
 func characterShape(s *shape, c *physics.CharacterBody, pos vec3) {
-	*s = shape{layer: c.Layer, mask: c.Mask}
+	*s = shape{char: true, layer: c.Layer, mask: c.Mask}
 	s.radius = c.Radius
 	s.a = add(pos, vec3{0, c.Radius, 0})
 	s.b = add(s.a, vec3{0, c.Height, 0})
