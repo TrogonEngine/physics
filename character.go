@@ -69,6 +69,9 @@ func (m *mover) move(pos vec3, dt float32) vec3 {
 				continue
 			}
 		}
+		if !m.floor(n) {
+			m.sp.shove(h, v, dt)
+		}
 		switch {
 		case m.floor(n):
 			// The motion follows the floor at the same horizontal speed, up

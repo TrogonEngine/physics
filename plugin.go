@@ -1,11 +1,13 @@
 //god3:sim
 
-// Package physics is the kinematic collision system (blueprint §8): static
-// colliders in a BVH, kinematic colliders and characters in a dynamic
-// list, a capsule character controller with sliding, step-up, slope limits
-// and floor snapping, ray, sphere and capsule casts, all-hits ray casts,
-// sphere, capsule and box overlaps, layer and mask filters, and trigger
-// enter, stay and exit events. See contracts/physics.
+// Package physics is the collision and dynamics system (blueprint §8):
+// static colliders in a BVH, kinematic colliders, characters and rigid
+// bodies in a dynamic list, a capsule character controller with sliding,
+// step-up, slope limits and floor snapping, rigid-body dynamics with
+// friction, restitution, stacking and sleeping, ray, sphere and capsule
+// casts, all-hits ray casts, sphere, capsule and box overlaps, layer and
+// mask filters, and trigger and contact enter, stay and exit events. See
+// contracts/physics.
 //
 // Everything here is simulation code (//god3:sim): float products are
 // rounded before sums, nothing iterates a map, and every order that can
@@ -18,8 +20,12 @@
 // A mesh trigger's triangles join the trigger list, rebuilt every step: it
 // reports what crosses them, not what is inside the mesh.
 //
-// Not yet: a spatial hash for the dynamic list (a linear scan is faster at
-// the counts of the reference game).
+// Rigid bodies are in body.go (what a body is, from its components and
+// back), manifold.go (where two shapes touch), solver.go (the contact
+// solver) and dynamics.go (the step that ties them together).
+//
+// Not yet: joints; a spatial hash for the dynamic list (a linear scan is
+// faster at the counts of the reference game).
 package physics
 
 import (
@@ -42,17 +48,24 @@ type Plugin struct {
 
 	withColliders []core.ComponentID
 	withChars     []core.ComponentID
+	withBodies    []core.ComponentID
 
 	// Step state, kept here so a tick allocates nothing. The world's
 	// store, space and views are borrowed: step sets them and clears them
 	// before it returns.
 	chars         []charRef
+	refs          []charRef                                                 // this step's rigid bodies, parallel to space.d.bodies
+	nested        []int32                                                   // writeBodies scratch
 	store         world.Store                                               //god3:borrowed
 	sp            *space                                                    //god3:borrowed
 	cols          world.View[physics.Collider, *physics.Collider]           //god3:borrowed
 	globals       world.View[world.GlobalTransform, *world.GlobalTransform] //god3:borrowed
+	locals        world.View[world.Transform, *world.Transform]             //god3:borrowed
+	parents       world.View[world.Parent, *world.Parent]                   //god3:borrowed
+	rigid         world.View[physics.RigidBody, *physics.RigidBody]         //god3:borrowed
 	visitCollider func(world.Entity) bool
 	visitChar     func(world.Entity) bool
+	visitBody     func(world.Entity) bool
 
 	// Mesh colliders' meshes, shared by every world; reg is nil without an
 	// asset registry.
@@ -80,10 +93,12 @@ func New() *Plugin {
 	p := &Plugin{
 		withColliders: []core.ComponentID{physics.ColliderComponentID, world.GlobalTransformComponentID},
 		withChars:     []core.ComponentID{physics.CharacterBodyComponentID, world.TransformComponentID},
+		withBodies:    []core.ComponentID{physics.RigidBodyComponentID},
 		meshes:        map[uuid.UUID]*triMesh{},
 	}
 	p.visitCollider = p.collider
 	p.visitChar = p.character
+	p.visitBody = p.bodyWithoutShape
 	return p
 }
 
@@ -129,6 +144,7 @@ func (p *Plugin) Build(app *core.App) error {
 	if err := world.Register(app,
 		world.Define[physics.Collider](physics.DefaultCollider()),
 		world.Define[physics.CharacterBody](physics.DefaultCharacterBody()),
+		world.Define[physics.RigidBody](physics.DefaultRigidBody()),
 	); err != nil {
 		return err
 	}
@@ -145,7 +161,7 @@ func (p *Plugin) Build(app *core.App) error {
 			After:     []string{"world.propagate"},
 			Before:    []string{"world.flush"},
 			Reads:     core.Types(core.T[physics.Collider](), core.T[world.Parent]()),
-			Writes:    core.Types(core.T[physics.CharacterBody](), core.T[world.Transform](), core.T[world.GlobalTransform]()),
+			Writes:    core.Types(core.T[physics.CharacterBody](), core.T[physics.RigidBody](), core.T[world.Transform](), core.T[world.GlobalTransform]()),
 			WritesRes: core.Types(core.T[assets.Registry]()),
 		},
 		Run: p.step,
@@ -153,7 +169,7 @@ func (p *Plugin) Build(app *core.App) error {
 }
 
 func create(w *core.World) error {
-	sp := &space{}
+	sp := &space{d: dynamics{gravity: physics.DefaultGravity()}}
 	w.SetCheckpointResource[physics.Space](sp, sp.capture)
 	w.SetDerivedResource[*space](sp)
 	return w.AddStateHashSource("physics.triggers", sp.hash)
@@ -173,6 +189,7 @@ func (sp *space) hash(h *core.StateHasher) {
 		h.UUID(pr.trigger)
 		h.UUID(pr.other)
 	}
+	sp.d.hash(h)
 }
 
 func byID(a, b shape) int { return compareUUID(a.id, b.id) }
@@ -186,8 +203,8 @@ func compareUUID(a, b uuid.UUID) int {
 	return 0
 }
 
-// step is the FixedUpdate system: sync colliders, move characters, find
-// trigger overlaps.
+// step is the FixedUpdate system: sync colliders, move characters, simulate
+// rigid bodies, find trigger overlaps.
 func (p *Plugin) step(ctx *core.SystemCtx, w *core.World, s world.Store) {
 	sp, ok := w.Resource[*space]()
 	if !ok {
@@ -198,9 +215,13 @@ func (p *Plugin) step(ctx *core.SystemCtx, w *core.World, s world.Store) {
 	locals := world.Write[world.Transform](ctx, s)
 	p.globals = world.Write[world.GlobalTransform](ctx, s)
 	globals := p.globals
+	parents := world.Read[world.Parent](ctx, s)
+	p.locals, p.parents, p.rigid = locals, parents, world.Write[physics.RigidBody](ctx, s)
 	p.store, p.sp = s, sp
 	defer func() {
 		p.store, p.sp = nil, nil
+		p.locals, p.parents = world.View[world.Transform, *world.Transform]{}, world.View[world.Parent, *world.Parent]{}
+		p.rigid = world.View[physics.RigidBody, *physics.RigidBody]{}
 		p.cols, p.globals = world.View[physics.Collider, *physics.Collider]{}, world.View[world.GlobalTransform, *world.GlobalTransform]{}
 	}()
 
@@ -208,7 +229,10 @@ func (p *Plugin) step(ctx *core.SystemCtx, w *core.World, s world.Store) {
 	sp.prior, sp.kin = sp.kin, sp.prior[:0]
 	sp.crushed = sp.crushed[:0]
 	sp.scan, sp.dyn, sp.trig, sp.loading = sp.scan[:0], sp.dyn[:0], sp.trig[:0], 0
+	p.refs = p.refs[:0]
+	sp.d.refused, sp.d.refusedWas = sp.d.refusedWas[:0], sp.d.refused
 	s.Each(p.withColliders, p.visitCollider)
+	s.Each(p.withBodies, p.visitBody)
 	slices.SortFunc(sp.scan, byID)
 	slices.SortStableFunc(sp.trig, byID) // a mesh trigger's triangles stay in index order
 	if !slices.Equal(sp.scan, sp.keys) {
@@ -232,9 +256,9 @@ func (p *Plugin) step(ctx *core.SystemCtx, w *core.World, s world.Store) {
 		sp.dyn = append(sp.dyn, sh)
 	}
 	slices.SortStableFunc(sp.dyn, byID)
+	p.syncBodies()
 	sp.collectPushes()
 
-	parents := world.Read[world.Parent](ctx, s)
 	dt := float32(1) / float32(max(ctx.Time().TickRate, 1))
 	for _, c := range p.chars {
 		b, t := bodies.Get(c.e), locals.Get(c.e)
@@ -279,6 +303,10 @@ func (p *Plugin) step(ctx *core.SystemCtx, w *core.World, s world.Store) {
 		}
 	}
 
+	if !frozen {
+		sp.simulate(dt)
+		p.writeBodies()
+	}
 	sp.triggers()
 }
 
@@ -287,6 +315,17 @@ func (p *Plugin) collider(e world.Entity) bool {
 	var sh shape
 	fromCollider(&sh, c, g.Position, g.Rotation, g.Scale)
 	sh.id = p.store.ID(e)
+	if b := p.rigid.Get(e); b != nil {
+		why := p.refusal(e, c, b, &sh)
+		if why == "" {
+			p.refs = append(p.refs, charRef{id: sh.id, e: e})
+			return true
+		}
+		p.sp.d.refuse(sh.id, why)
+	}
+	if c.Motion == physics.MotionKinematic {
+		sh.turn = normQuat(g.Rotation)
+	}
 	p.add(c, &sh)
 	return true
 }
