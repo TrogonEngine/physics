@@ -53,8 +53,8 @@ type Config struct {
 	Dolls map[string]Doll
 	// Joints appends the entities of the joints below a root to dst, in the
 	// order of its Doll.Joints, the zero Entity for one that is not there
-	// yet. It is asked until all are there, and again after a restore or
-	// when one is gone.
+	// yet, which is no error while the character stands. It is asked until
+	// all are there, and again after a restore or when one is gone.
 	Joints func(w *core.World, root uuid.UUID, dst []world.Entity) []world.Entity
 	// After names the systems in FixedUpdate that write the transforms of
 	// joints.
