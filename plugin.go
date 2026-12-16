@@ -22,9 +22,10 @@
 //
 // Rigid bodies are in body.go (what a body is, from its components and
 // back), manifold.go (where two shapes touch), solver.go (the contact
-// solver) and dynamics.go (the step that ties them together).
+// solver) and dynamics.go (the step that ties them together). Joints are in
+// joint.go (from and to the components) and pin.go (in the solver).
 //
-// Not yet: joints; a spatial hash for the dynamic list (a linear scan is
+// Not yet: a spatial hash for the dynamic list (a linear scan is
 // faster at the counts of the reference game).
 package physics
 
@@ -49,12 +50,14 @@ type Plugin struct {
 	withColliders []core.ComponentID
 	withChars     []core.ComponentID
 	withBodies    []core.ComponentID
+	withJoints    []core.ComponentID
 
 	// Step state, kept here so a tick allocates nothing. The world's
 	// store, space and views are borrowed: step sets them and clears them
 	// before it returns.
 	chars         []charRef
 	refs          []charRef                                                 // this step's rigid bodies, parallel to space.d.bodies
+	hinged        []charRef                                                 // this step's joints, parallel to space.d.joints
 	nested        []int32                                                   // writeBodies scratch
 	store         world.Store                                               //god3:borrowed
 	sp            *space                                                    //god3:borrowed
@@ -63,9 +66,11 @@ type Plugin struct {
 	locals        world.View[world.Transform, *world.Transform]             //god3:borrowed
 	parents       world.View[world.Parent, *world.Parent]                   //god3:borrowed
 	rigid         world.View[physics.RigidBody, *physics.RigidBody]         //god3:borrowed
+	joints        world.View[physics.Joint, *physics.Joint]                 //god3:borrowed
 	visitCollider func(world.Entity) bool
 	visitChar     func(world.Entity) bool
 	visitBody     func(world.Entity) bool
+	visitJoint    func(world.Entity) bool
 
 	// Mesh colliders' meshes, shared by every world; reg is nil without an
 	// asset registry.
@@ -94,11 +99,13 @@ func New() *Plugin {
 		withColliders: []core.ComponentID{physics.ColliderComponentID, world.GlobalTransformComponentID},
 		withChars:     []core.ComponentID{physics.CharacterBodyComponentID, world.TransformComponentID},
 		withBodies:    []core.ComponentID{physics.RigidBodyComponentID},
+		withJoints:    []core.ComponentID{physics.JointComponentID},
 		meshes:        map[uuid.UUID]*triMesh{},
 	}
 	p.visitCollider = p.collider
 	p.visitChar = p.character
 	p.visitBody = p.bodyWithoutShape
+	p.visitJoint = p.jointed
 	return p
 }
 
@@ -145,6 +152,7 @@ func (p *Plugin) Build(app *core.App) error {
 		world.Define[physics.Collider](physics.DefaultCollider()),
 		world.Define[physics.CharacterBody](physics.DefaultCharacterBody()),
 		world.Define[physics.RigidBody](physics.DefaultRigidBody()),
+		world.Define[physics.Joint](physics.DefaultJoint()),
 	); err != nil {
 		return err
 	}
@@ -161,7 +169,7 @@ func (p *Plugin) Build(app *core.App) error {
 			After:     []string{"world.propagate"},
 			Before:    []string{"world.flush"},
 			Reads:     core.Types(core.T[physics.Collider](), core.T[world.Parent]()),
-			Writes:    core.Types(core.T[physics.CharacterBody](), core.T[physics.RigidBody](), core.T[world.Transform](), core.T[world.GlobalTransform]()),
+			Writes:    core.Types(core.T[physics.CharacterBody](), core.T[physics.RigidBody](), core.T[physics.Joint](), core.T[world.Transform](), core.T[world.GlobalTransform]()),
 			WritesRes: core.Types(core.T[assets.Registry]()),
 		},
 		Run: p.step,
@@ -217,11 +225,13 @@ func (p *Plugin) step(ctx *core.SystemCtx, w *core.World, s world.Store) {
 	globals := p.globals
 	parents := world.Read[world.Parent](ctx, s)
 	p.locals, p.parents, p.rigid = locals, parents, world.Write[physics.RigidBody](ctx, s)
+	p.joints = world.Write[physics.Joint](ctx, s)
 	p.store, p.sp = s, sp
 	defer func() {
 		p.store, p.sp = nil, nil
 		p.locals, p.parents = world.View[world.Transform, *world.Transform]{}, world.View[world.Parent, *world.Parent]{}
 		p.rigid = world.View[physics.RigidBody, *physics.RigidBody]{}
+		p.joints = world.View[physics.Joint, *physics.Joint]{}
 		p.cols, p.globals = world.View[physics.Collider, *physics.Collider]{}, world.View[world.GlobalTransform, *world.GlobalTransform]{}
 	}()
 
@@ -303,9 +313,11 @@ func (p *Plugin) step(ctx *core.SystemCtx, w *core.World, s world.Store) {
 		}
 	}
 
+	p.syncJoints()
 	if !frozen {
 		sp.simulate(dt)
 		p.writeBodies()
+		p.writeJoints()
 	}
 	sp.triggers()
 }

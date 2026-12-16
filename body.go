@@ -30,7 +30,10 @@ type body struct {
 	still               float32 // seconds below the sleep speed
 	asleep, slept       bool    // now, and after the last step
 	fixed               bool    // a singular or missing parent freezes it
+	known               bool    // it was there in the last step
+	joined              bool    // a joint at work holds it
 	first, count        int32   // its manifolds in dynamics.cache
+	linkAt, links       int32   // what its joints keep it apart from, in dynamics.links
 	dyn                 int32   // its shape in space.dyn
 
 	endPos vec3 // where the step leaves the entity
@@ -157,7 +160,7 @@ func (p *Plugin) syncBodies() {
 		}
 		w := &d.was[k]
 		k++
-		b.slept, b.still, b.first, b.count = w.asleep, w.still, w.first, w.count
+		b.known, b.slept, b.still, b.first, b.count = true, w.asleep, w.still, w.first, w.count
 		if w.asleep && b.sh != w.sh { // what rested on it or against it
 			d.stir = append(d.stir, boundsOf(&w.sh))
 		}
@@ -370,19 +373,27 @@ func (p *Plugin) writeBodies() {
 
 // find returns the body with the given ID, or nil.
 func (d *dynamics) find(id uuid.UUID) *body {
+	if i := d.index(id); i >= 0 {
+		return &d.bodies[i]
+	}
+	return nil
+}
+
+// index is find for where the body is in the list, or -1.
+func (d *dynamics) index(id uuid.UUID) int32 {
 	lo, hi := 0, len(d.bodies)
 	for lo < hi {
 		m := (lo + hi) / 2
 		switch c := compareUUID(d.bodies[m].id, id); {
 		case c == 0:
-			return &d.bodies[m]
+			return int32(m)
 		case c < 0:
 			lo = m + 1
 		default:
 			hi = m
 		}
 	}
-	return nil
+	return -1
 }
 
 // shove lets a character that walked into a rigid body push it: up to the

@@ -2,7 +2,31 @@
 
 Add `physics.New()` to a core app for collision queries, character movement and rigid bodies. See the [physics interfaces](https://github.com/TrogonEngine/core/tree/main/contracts/physics).
 
-An entity with a `physics.collider` (box, sphere or capsule) and a `physics.body` is dynamic: it falls, slides, bounces, stacks and sleeps. Static, kinematic and mesh colliders and characters block it. A world's `physics.Space` has its gravity, impulses, contact events and `Refused`, the bodies it could not simulate and why. Nothing resists rolling, so raise `angular_damping` on balls that should come to rest and sleep soon. Joints are not supported yet.
+An entity with a `physics.collider` (box, sphere or capsule) and a `physics.body` is dynamic: it falls, slides, bounces, stacks and sleeps. Static, kinematic and mesh colliders and characters block it. A world's `physics.Space` has its gravity, impulses, contact events and `Refused`, the bodies it could not simulate and why. Nothing resists rolling, so raise `angular_damping` on balls that should come to rest and sleep soon.
+
+## Joints
+
+A `physics.joint` connects its entity to another one, or to the world when `other` is zero. One of the two is a rigid body; the rest, static, kinematic, a character or an empty entity, holds it and may carry it along. An entity has one joint, so a body that needs more has them on the entities at their other ends, or on child entities of its own.
+
+| Kind | Leaves free | Limits | Motor or spring |
+|---|---|---|---|
+| `fixed` | nothing | | |
+| `ball` | turning | `swing` cone, `min`–`max` twist about `axis` | |
+| `hinge` | turning about `axis` | `min`–`max` angle | speed or position |
+| `slider` | moving along `axis` | `min`–`max` way | speed or position |
+| `distance` | all but the distance | `min`–`max`: a rod when equal, else a rope | spring to `length` |
+
+```go
+hinge := physics.DefaultJoint()
+hinge.Kind, hinge.Anchor, hinge.Axis = physics.JointHinge, mgl32.Vec3{-0.5, 0, 0}, mgl32.Vec3{0, 1, 0}
+hinge.Limited, hinge.Min, hinge.Max = true, 0, math.Pi/2
+hinge.Motor, hinge.Target, hinge.MaxForce = physics.MotorSpeed, 1.5, 40 // rad/s, N·m
+err := hinge.Attach(door, world.IdentityGlobal())                       // at rest as they are now
+```
+
+Springs and position motors take a `frequency` and a `damping` ratio, whatever the masses. Over `break_force` or `break_torque` a joint sets `broken` and is in `Space.Breaks` for that tick; clear `broken` to mend it. The two ends pass through each other unless `collide` is set. Joined bodies sleep and wake together. `Space.RefusedJoints` has the joints that could not be solved and why.
+
+Joints are a little soft: a chain stays within 1% of its length with a weight of ten links at its end, and stretches more beyond that. Ball joints have no friction, so give the parts of a ragdoll some `angular_damping`. See the [example](example_joint_test.go).
 
 ## 2D
 
