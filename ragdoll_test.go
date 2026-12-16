@@ -1015,6 +1015,46 @@ func TestFallRefusals(t *testing.T) {
 	fails("a missing joint", `"mixamorig:LeftForeArm" is not there`, p.dolls.Fall(rootID(0), ragdoll.Blow{}))
 }
 
+// Whoever makes the joints may take its time, and only a fall without them is
+// worth a line in the log.
+func TestJointsComeLater(t *testing.T) {
+	var said strings.Builder
+	there := false
+	doll := humanoid(t)
+	var p *puppets
+	p = newPuppets(t, doll, ragdoll.Config{Log: slog.New(slog.NewTextHandler(&said, nil)),
+		Joints: func(_ *core.World, root uuid.UUID, dst []world.Entity) []world.Entity {
+			if !there {
+				return append(dst, make([]world.Entity, len(doll.Joints))...)
+			}
+			return p.joints(p.number(root), dst)
+		}})
+	p.floor()
+	n := p.stand(vec3{}, ident())
+	p.tick(3)
+	if err := p.dolls.Err(rootID(n)); core.CodeOf(err) != core.CodeNotFound {
+		t.Errorf("Err without joints: %v", err)
+	}
+	if said.Len() > 0 {
+		t.Errorf("logged: %s", said.String())
+	}
+	there = true
+	p.tick(2)
+	p.fall(n, ragdoll.Blow{})
+	p.tick(2)
+	if p.state(n).State != ragdoll.Down {
+		t.Fatal("it does not fall")
+	}
+	there = false
+	if err := p.s.Destroy(p.at(jointID(n, 3))); err != nil {
+		t.Fatal(err)
+	}
+	p.tick(2)
+	if !strings.Contains(said.String(), "is not there") {
+		t.Errorf("a joint went in the fall, logged: %q", said.String())
+	}
+}
+
 func TestFallEnds(t *testing.T) {
 	doll := humanoid(t)
 	falling := func(t *testing.T) *puppets {

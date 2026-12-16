@@ -117,7 +117,7 @@ func (c *Dolls) resolve(buf *world.CommandBuffer, s world.Store, l *live) error 
 	ready := true
 	for i, e := range t.asked {
 		if !s.Has(e, world.TransformComponentID) {
-			return core.Codef(core.CodeNotFound, "joint %q is not there", l.spec.names[i])
+			return absent{core.Codef(core.CodeNotFound, "joint %q is not there", l.spec.names[i])}
 		}
 		parent := l.id
 		if up := l.spec.joints[i]; up >= 0 {
@@ -142,6 +142,11 @@ func (c *Dolls) resolve(buf *world.CommandBuffer, s world.Store, l *live) error 
 
 // errLinking is nothing to log: it is over in the next tick.
 const errLinking core.Error = "its joints are ready after the next tick"
+
+// absent is about a joint that may still come.
+type absent struct{ error }
+
+func (a absent) Unwrap() error { return a.error }
 
 // end drops what was borrowed.
 func (t *runner) end() {
@@ -255,10 +260,12 @@ func (t *runner) follow(ctx *core.SystemCtx, w *core.World, s world.Store) {
 			continue
 		}
 		if err := t.step(l, rd, dt); err != nil {
+			_, later := err.(absent) // and who calls Fall before that is told
 			if rd.State != Up {
+				later = false
 				t.release(l, rd)
 			}
-			if err != errLinking {
+			if err != errLinking && !later {
 				c.log(l.id, err)
 			}
 		}
