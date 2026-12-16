@@ -30,7 +30,7 @@ Joints are a little soft: a chain stays within 1% of its length with a weight of
 
 ## 2D
 
-Package [flat](flat) is 2D collision on the XY plane for side-view and top-down games. It is a library, without a plugin or components: the game owns a `flat.Space` and a slice of `flat.Character`, and calls `Step` once a tick.
+Package [flat](flat) is 2D physics on the XY plane for side-view and top-down games: collision, characters and rigid bodies. It is a library, without a plugin or components: the game owns a `flat.Space` and a slice of `flat.Character`, and calls `Step` once a tick.
 
 ```go
 var space flat.Space
@@ -42,7 +42,18 @@ hit, ok := space.RayCast(origin, dir, 50, mask)  // also Cast, RayCastAll, CastA
 events := space.Events()                         // trigger enter, stay, exit; also Crushed
 ```
 
-Characters slide, climb slopes and steps, snap to the floor, ride and get pushed by moving colliders, and pass one-way platforms from below or on `DropThrough`. Movement is swept, moving colliders included, so speed does not cause tunnelling. Results depend on IDs, not on the order of calls, and a step allocates nothing. There are no rigid bodies. See the [example](flat/example_test.go).
+Characters slide, climb slopes and steps, snap to the floor, ride and get pushed by moving colliders, and pass one-way platforms from below or on `DropThrough`. Movement is swept, moving colliders included, so speed does not cause tunnelling. Results depend on IDs, not on the order of calls, and a step allocates nothing once its buffers have grown. See the [example](flat/example_test.go).
+
+```go
+err := space.SetGravity(mgl32.Vec2{0, -9.81})     // for bodies only; zero until set
+err = space.AddBody(crate)                        // from DefaultBody: 1 m, 100 kg
+err = space.ApplyImpulseAt(crate.ID, push, point) // also forces, torques, SetVelocity
+err = space.AddJoint(hinge)                       // Pin, Distance (rope, spring), Slider
+crate, ok := space.Body(crate.ID)                 // position, velocities, Sleeping
+hits := space.Contacts()                          // enter, stay, exit, with the impulse
+```
+
+Bodies have mass, friction, restitution and damping, stack, fall asleep and wake. They collide with everything above: moving colliders and one-way platforms, triggers report them, and fast ones do not pass thin walls. Characters stop bodies, push them with at most `Push` newtons, and ride on them. A space without bodies costs and does what it did before. See the [example with bodies](flat/body_example_test.go).
 
 Go 1.27.1 · `GOWORK=off CGO_ENABLED=0 go test -short ./...`
 

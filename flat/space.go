@@ -1,23 +1,24 @@
 //god3:sim
 
-// Package flat is 2D kinematic collision on the XY plane, for side-view
-// and top-down games: convex shapes, casts and overlaps, trigger events
-// and a character controller. Like the 3D system it moves nothing by
-// itself. Nothing falls, bounces or stacks; gameplay sets velocities and
-// moves platforms, and the package stops things going through each other.
+// Package flat is 2D physics on the XY plane, for side-view and top-down
+// games: convex shapes, casts and overlaps, trigger events, a character
+// controller, and rigid bodies with joints. Gameplay sets the velocities of
+// characters, gravity included, and moves platforms; a [Body] falls,
+// bounces, stacks and sleeps by itself.
 //
 // It is a library, not a plugin. The caller owns a [Space] and a slice of
 // [Character] values, and calls [Space.Step] once per tick. Filters, masks
 // and events are those of contracts/physics, so are the query rules.
 //
-// Units are metres, seconds and radians. +X is right, +Y is up and a
-// positive rotation turns counterclockwise. Keep a world within about 8 km
-// of its origin, where a float32 still resolves a millimetre.
+// Units are metres, kilograms, seconds and radians. +X is right, +Y is up
+// and a positive rotation turns counterclockwise. Keep a world within about
+// 8 km of its origin, where a float32 still resolves a millimetre.
 //
 // # Determinism
 //
-// The same calls give the same bits. Colliders may be added in any order,
-// and characters listed in any order: results depend on their IDs only.
+// The same calls give the same bits. Colliders, bodies and joints may be
+// added in any order, and characters listed in any order: results depend on
+// their IDs only.
 package flat
 
 import (
@@ -43,7 +44,7 @@ const (
 	// elsewhere, and carries and pushes nothing on the way.
 	Static Motion = iota
 	// Kinematic is moved by gameplay: doors, lifts, platforms. The next
-	// step carries and pushes characters along the whole way.
+	// step carries and pushes characters and bodies along the whole way.
 	Kinematic
 )
 
@@ -57,15 +58,15 @@ type Collider struct {
 	Motion   Motion
 	// Trigger makes the collider report overlaps instead of blocking.
 	Trigger bool
-	// OneWay makes the collider block characters only from above: on
-	// surfaces that face within 60 degrees of its own +Y, and only a
-	// character that is not already inside. Queries see it from all sides.
+	// OneWay makes the collider block characters and bodies only from
+	// above: on surfaces that face within 60 degrees of its own +Y, and only
+	// what is not already inside. Queries see it from all sides.
 	OneWay bool
-	// Layer is the layers the collider is on; queries and characters whose
-	// mask shares a bit with it see it.
+	// Layer is the layers the collider is on; queries, characters and
+	// bodies whose mask shares a bit with it see it.
 	Layer uint32
-	// Mask is, for a trigger, the layers of the characters and kinematic
-	// colliders it reports.
+	// Mask is, for a trigger, the layers of the characters, bodies and
+	// kinematic colliders it reports.
 	Mask uint32
 }
 
@@ -74,7 +75,7 @@ func DefaultCollider() Collider {
 	return Collider{Shape: Box(mgl32.Vec2{0.5, 0.5}), Layer: 1, Mask: physics.AllLayers}
 }
 
-// item is a collider or a character in a space.
+// item is a collider, a character or a body in a space.
 type item struct {
 	Collider
 	hull       hull
@@ -83,9 +84,10 @@ type item struct {
 	was        float64 // the angle at the end of the last step
 	up         vec     // a one-way collider's +Y
 	leaf       int32
+	body       int32 // 1-based into dynamics.bodies, or 0
 	used       bool
 	character  bool
-	moved      bool   // a kinematic collider that moved since the last step
+	moved      bool   // a kinematic collider that moved since the last step, or a body in this one
 	rank       int    // its place among those that moved, by ID
 	seen       uint64 // the last step that listed this character
 	path       [2]int // a character's points of the step, in Space.path
@@ -100,8 +102,11 @@ type Space struct {
 	byID  map[uuid.UUID]int32
 	tree  tree
 	moved []int32 // kinematic colliders that moved since the last step
-	solid []int32 // kinematic, not trigger: what triggers report besides characters
+	solid []int32 // kinematic, not trigger: what triggers report besides characters and bodies
 	chars []int32 // characters of the last step, by ID
+	dyn   *dynamics
+
+	sensors int // how many colliders are triggers
 
 	steps       uint64
 	order       []int32 // step scratch: indices into the caller's characters
@@ -113,8 +118,14 @@ type Space struct {
 
 type pair struct{ trigger, other uuid.UUID }
 
-// Len returns the number of colliders, without characters.
-func (s *Space) Len() int { return len(s.byID) - len(s.chars) }
+// Len returns the number of colliders, without characters and bodies.
+func (s *Space) Len() int {
+	n := len(s.byID) - len(s.chars)
+	if s.dyn != nil {
+		n -= len(s.dyn.bodies)
+	}
+	return n
+}
 
 // Add puts a collider in the space. It fails, and changes nothing, when
 // the collider is malformed or its ID is taken.
@@ -129,6 +140,10 @@ func (s *Space) Add(c Collider) error {
 	if c.Motion == Kinematic && !c.Trigger {
 		s.solid = append(s.solid, i)
 	}
+	if c.Trigger {
+		s.sensors++
+	}
+	s.disturb(i)
 	return nil
 }
 
@@ -199,9 +214,14 @@ func (s *Space) drop(i int32) {
 	s.free = append(s.free, i)
 }
 
-// Remove takes a collider out of the space and reports whether it was
-// there. Triggers it was in report an exit at the next step.
+// Remove takes a collider or a body out of the space, with the joints that
+// hold on to it, and reports whether it was there. Triggers it was in and
+// bodies it touched report an exit at the next step.
 func (s *Space) Remove(id uuid.UUID) bool {
+	if b := s.find(id); b != nil {
+		s.removeBody(b.item)
+		return true
+	}
 	i, ok := s.collider(id)
 	if !ok {
 		return false
@@ -209,13 +229,18 @@ func (s *Space) Remove(id uuid.UUID) bool {
 	is := func(j int32) bool { return j == i }
 	s.moved = slices.DeleteFunc(s.moved, is)
 	s.solid = slices.DeleteFunc(s.solid, is)
+	if s.items[i].Trigger {
+		s.sensors--
+	}
+	s.disturb(i)
+	s.unjoin(i)
 	s.drop(i)
 	return true
 }
 
 func (s *Space) collider(id uuid.UUID) (int32, bool) {
 	i, ok := s.byID[id]
-	return i, ok && !s.items[i].character
+	return i, ok && !s.items[i].character && s.items[i].body == 0
 }
 
 // Collider returns a collider as it is now.
@@ -234,7 +259,7 @@ func (s *Space) Collider(id uuid.UUID) (Collider, bool) {
 // exactly at any speed. One that also turns pushes in up to 4096 parts: it
 // may pass a character if its far end goes more than about a thousand
 // times the character's half width in one step. To make a collider jump,
-// remove it and add it again.
+// remove it and add it again. A body is put somewhere else by SetBody.
 func (s *Space) Move(id uuid.UUID, position mgl32.Vec2, rotation float32) error {
 	i, ok := s.collider(id)
 	if !ok {
@@ -247,6 +272,11 @@ func (s *Space) Move(id uuid.UUID, position mgl32.Vec2, rotation float32) error 
 	if it.Position == position && it.Rotation == rotation {
 		return nil
 	}
+	// A trigger on its way finds what sleeps without waking it.
+	wakes := !it.Trigger || it.Motion != Kinematic
+	if wakes {
+		s.disturb(i)
+	}
 	turned := it.Rotation != rotation
 	it.Position, it.Rotation = position, rotation
 	if turned {
@@ -258,6 +288,10 @@ func (s *Space) Move(id uuid.UUID, position mgl32.Vec2, rotation float32) error 
 	if it.Motion == Kinematic && !it.moved {
 		it.moved = true
 		s.moved = append(s.moved, i)
+	}
+	if wakes {
+		s.disturb(i)
+		s.tug(i)
 	}
 	return nil
 }
@@ -287,6 +321,7 @@ func (s *Space) Clone() *Space {
 		moved: slices.Clone(s.moved), solid: slices.Clone(s.solid), chars: slices.Clone(s.chars),
 		steps: s.steps, pairs: slices.Clone(s.pairs),
 		events: slices.Clone(s.events), crushed: slices.Clone(s.crushed),
+		sensors: s.sensors, dyn: s.dyn.clone(),
 	}
 	for i := range c.items {
 		if c.items[i].used {
