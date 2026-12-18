@@ -25,6 +25,7 @@ type space struct {
 	statics    []shape // static colliders and mesh triangles, sorted by stable ID
 	keys       []shape // the static colliders statics was built from (a mesh is one record)
 	scan       []shape // this tick's static colliders, compared with keys
+	order      []int   // scan indices in stable ID order, validated each tick
 	loading    int     // mesh colliders whose mesh is not loaded yet
 	tree       bvh
 	dyn        []shape // kinematic colliders, characters and rigid bodies, sorted by stable ID
@@ -37,6 +38,7 @@ type space struct {
 	pairs, prev []pair
 	events      []physics.TriggerEvent
 
+	hasDecks bool
 	grounds  []ground   // by ID
 	ploughed []ploughed // where grounds changed since the last step, by ID
 	soil     soil       // what is near the query under way
@@ -224,7 +226,7 @@ func (sp *space) capture() (func() error, error) {
 		statics: slices.Clone(sp.statics), keys: slices.Clone(sp.keys),
 		dyn: slices.Clone(sp.dyn), trig: slices.Clone(sp.trig), loading: sp.loading,
 		pairs: slices.Clone(sp.pairs), rebuilt: sp.rebuilt,
-		grounds: slices.Clone(sp.grounds), ploughed: slices.Clone(sp.ploughed),
+		hasDecks: sp.hasDecks, grounds: slices.Clone(sp.grounds), ploughed: slices.Clone(sp.ploughed),
 		d: sp.d.clone(),
 	}
 	return func() error {

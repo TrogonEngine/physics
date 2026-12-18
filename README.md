@@ -28,6 +28,8 @@ err := space.SetGround(chunk, physics.Ground{ // also replaces it; RemoveGround 
 })
 ```
 
+For a bridge or cave roof, supply the lower floor in Heights and add `physics.GroundDeck` entries to `Ground.Decks`. Each box uses world coordinates, half extents and its own unique collider ID. It inherits the ground layer. Keep both slices immutable after SetGround. A replacement installs the whole group, and removing the ground removes its decks. Deck changes rebuild the static collision tree. Ordinary height fields keep their separate grid. See the [query and rigid-body tests](deck_test.go).
+
 Characters, bodies and every query see a change at once, and bodies over it wake. A ground is solid from its surface down without end, so whatever gets below comes up again, and a cave needs a place with no ground over it. Where no other ground joins on, its sides are walls. What a query costs depends on the cells near it, not on the size of the ground. Grounds are in checkpoints and in the state hash, not in world files. See the [example](example_ground_test.go).
 
 ## Joints
