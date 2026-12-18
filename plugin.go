@@ -1,10 +1,13 @@
 //god3:sim
 
-// Package physics is the kinematic collision system (blueprint §8): static
-// colliders in a BVH, kinematic colliders and characters in a dynamic
-// list, a capsule character controller with sliding, step-up, slope limits
-// and floor snapping, ray and sphere casts, layer and mask filters, and
-// trigger enter, stay and exit events. See contracts/physics.
+// Package physics is the collision and dynamics system (blueprint §8):
+// static colliders in a BVH, kinematic colliders, characters and rigid
+// bodies in a dynamic list, a capsule character controller with sliding,
+// step-up, slope limits and floor snapping, rigid-body dynamics with
+// friction, restitution, stacking and sleeping, ray, sphere and capsule
+// casts, all-hits ray casts, sphere, capsule and box overlaps, layer and
+// mask filters, and trigger and contact enter, stay and exit events. See
+// contracts/physics.
 //
 // Everything here is simulation code (//god3:sim): float products are
 // rounded before sums, nothing iterates a map, and every order that can
@@ -14,9 +17,20 @@
 // Mesh colliders take their triangles from mesh assets, through the asset
 // registry when the App has one (without it they are ignored). Their
 // static triangles join the BVH. Moving triangles stay in the dynamic list.
+// A mesh trigger's triangles join the trigger list, rebuilt every step: it
+// reports what crosses them, not what is inside the mesh.
 //
-// Not yet: a spatial hash for the dynamic list (a linear scan is faster at
-// the counts of the reference game), and trigger mesh colliders.
+// Rigid bodies are in body.go (what a body is, from its components and
+// back), manifold.go (where two shapes touch), solver.go (the contact
+// solver) and dynamics.go (the step that ties them together). Joints are in
+// joint.go (from and to the components) and pin.go (in the solver).
+//
+// Terrain is in ground.go (the grounds of a space, and rays), soil.go (the
+// surface near a query), groundtouch.go, groundsweep.go and groundbody.go.
+// Grounds are in none of the lists above.
+//
+// Not yet: a spatial hash for the dynamic list (a linear scan is
+// faster at the counts of the reference game).
 package physics
 
 import (
@@ -39,17 +53,28 @@ type Plugin struct {
 
 	withColliders []core.ComponentID
 	withChars     []core.ComponentID
+	withBodies    []core.ComponentID
+	withJoints    []core.ComponentID
 
 	// Step state, kept here so a tick allocates nothing. The world's
 	// store, space and views are borrowed: step sets them and clears them
 	// before it returns.
 	chars         []charRef
+	refs          []charRef                                                 // this step's rigid bodies, parallel to space.d.bodies
+	hinged        []charRef                                                 // this step's joints, parallel to space.d.joints
+	nested        []int32                                                   // writeBodies scratch
 	store         world.Store                                               //god3:borrowed
 	sp            *space                                                    //god3:borrowed
 	cols          world.View[physics.Collider, *physics.Collider]           //god3:borrowed
 	globals       world.View[world.GlobalTransform, *world.GlobalTransform] //god3:borrowed
+	locals        world.View[world.Transform, *world.Transform]             //god3:borrowed
+	parents       world.View[world.Parent, *world.Parent]                   //god3:borrowed
+	rigid         world.View[physics.RigidBody, *physics.RigidBody]         //god3:borrowed
+	joints        world.View[physics.Joint, *physics.Joint]                 //god3:borrowed
 	visitCollider func(world.Entity) bool
 	visitChar     func(world.Entity) bool
+	visitBody     func(world.Entity) bool
+	visitJoint    func(world.Entity) bool
 
 	// Mesh colliders' meshes, shared by every world; reg is nil without an
 	// asset registry.
@@ -77,10 +102,14 @@ func New() *Plugin {
 	p := &Plugin{
 		withColliders: []core.ComponentID{physics.ColliderComponentID, world.GlobalTransformComponentID},
 		withChars:     []core.ComponentID{physics.CharacterBodyComponentID, world.TransformComponentID},
+		withBodies:    []core.ComponentID{physics.RigidBodyComponentID},
+		withJoints:    []core.ComponentID{physics.JointComponentID},
 		meshes:        map[uuid.UUID]*triMesh{},
 	}
 	p.visitCollider = p.collider
 	p.visitChar = p.character
+	p.visitBody = p.bodyWithoutShape
+	p.visitJoint = p.jointed
 	return p
 }
 
@@ -126,6 +155,8 @@ func (p *Plugin) Build(app *core.App) error {
 	if err := world.Register(app,
 		world.Define[physics.Collider](physics.DefaultCollider()),
 		world.Define[physics.CharacterBody](physics.DefaultCharacterBody()),
+		world.Define[physics.RigidBody](physics.DefaultRigidBody()),
+		world.Define[physics.Joint](physics.DefaultJoint()),
 	); err != nil {
 		return err
 	}
@@ -142,7 +173,7 @@ func (p *Plugin) Build(app *core.App) error {
 			After:     []string{"world.propagate"},
 			Before:    []string{"world.flush"},
 			Reads:     core.Types(core.T[physics.Collider](), core.T[world.Parent]()),
-			Writes:    core.Types(core.T[physics.CharacterBody](), core.T[world.Transform](), core.T[world.GlobalTransform]()),
+			Writes:    core.Types(core.T[physics.CharacterBody](), core.T[physics.RigidBody](), core.T[physics.Joint](), core.T[world.Transform](), core.T[world.GlobalTransform]()),
 			WritesRes: core.Types(core.T[assets.Registry]()),
 		},
 		Run: p.step,
@@ -150,7 +181,7 @@ func (p *Plugin) Build(app *core.App) error {
 }
 
 func create(w *core.World) error {
-	sp := &space{}
+	sp := &space{d: dynamics{gravity: physics.DefaultGravity()}}
 	w.SetCheckpointResource[physics.Space](sp, sp.capture)
 	w.SetDerivedResource[*space](sp)
 	return w.AddStateHashSource("physics.triggers", sp.hash)
@@ -170,6 +201,8 @@ func (sp *space) hash(h *core.StateHasher) {
 		h.UUID(pr.trigger)
 		h.UUID(pr.other)
 	}
+	sp.d.hash(h)
+	sp.hashGrounds(h)
 }
 
 func byID(a, b shape) int { return compareUUID(a.id, b.id) }
@@ -183,8 +216,8 @@ func compareUUID(a, b uuid.UUID) int {
 	return 0
 }
 
-// step is the FixedUpdate system: sync colliders, move characters, find
-// trigger overlaps.
+// step is the FixedUpdate system: sync colliders, move characters, simulate
+// rigid bodies, find trigger overlaps.
 func (p *Plugin) step(ctx *core.SystemCtx, w *core.World, s world.Store) {
 	sp, ok := w.Resource[*space]()
 	if !ok {
@@ -194,9 +227,16 @@ func (p *Plugin) step(ctx *core.SystemCtx, w *core.World, s world.Store) {
 	// Scanning colliders only reads transforms. Opening a write view
 	// would invalidate cached scene data even in a stationary world.
 	p.globals = world.Read[world.GlobalTransform](ctx, s)
+	p.locals = world.Read[world.Transform](ctx, s)
+	parents := world.Read[world.Parent](ctx, s)
+	p.parents, p.rigid = parents, world.Read[physics.RigidBody](ctx, s)
+	p.joints = world.Read[physics.Joint](ctx, s)
 	p.store, p.sp = s, sp
 	defer func() {
 		p.store, p.sp = nil, nil
+		p.locals, p.parents = world.View[world.Transform, *world.Transform]{}, world.View[world.Parent, *world.Parent]{}
+		p.rigid = world.View[physics.RigidBody, *physics.RigidBody]{}
+		p.joints = world.View[physics.Joint, *physics.Joint]{}
 		p.cols, p.globals = world.View[physics.Collider, *physics.Collider]{}, world.View[world.GlobalTransform, *world.GlobalTransform]{}
 	}()
 
@@ -204,8 +244,11 @@ func (p *Plugin) step(ctx *core.SystemCtx, w *core.World, s world.Store) {
 	sp.prior, sp.kin = sp.kin, sp.prior[:0]
 	sp.crushed = sp.crushed[:0]
 	sp.scan, sp.dyn, sp.trig, sp.loading = sp.scan[:0], sp.dyn[:0], sp.trig[:0], 0
+	p.refs = p.refs[:0]
+	sp.d.refused, sp.d.refusedWas = sp.d.refusedWas[:0], sp.d.refused
 	s.Each(p.withColliders, p.visitCollider)
-	slices.SortFunc(sp.trig, byID)
+	s.Each(p.withBodies, p.visitBody)
+	slices.SortStableFunc(sp.trig, byID) // keep mesh triangle order
 	if sp.syncStaticKeys() {
 		p.statics(sp)
 	}
@@ -216,12 +259,13 @@ func (p *Plugin) step(ctx *core.SystemCtx, w *core.World, s world.Store) {
 	s.Each(p.withChars, p.visitChar)
 	slices.SortFunc(p.chars, func(a, b charRef) int { return compareUUID(a.id, b.id) })
 	var bodies world.View[physics.CharacterBody, *physics.CharacterBody]
-	var locals world.View[world.Transform, *world.Transform]
-	var globals world.View[world.GlobalTransform, *world.GlobalTransform]
+	if len(p.refs) > 0 || len(p.chars) > 0 {
+		p.locals = world.Write[world.Transform](ctx, s)
+		p.globals = world.Write[world.GlobalTransform](ctx, s)
+	}
+	locals, globals := p.locals, p.globals
 	if len(p.chars) > 0 {
 		bodies = world.Write[physics.CharacterBody](ctx, s)
-		locals = world.Write[world.Transform](ctx, s)
-		globals = world.Write[world.GlobalTransform](ctx, s)
 	}
 	for _, c := range p.chars {
 		var sh shape
@@ -234,9 +278,9 @@ func (p *Plugin) step(ctx *core.SystemCtx, w *core.World, s world.Store) {
 		sp.dyn = append(sp.dyn, sh)
 	}
 	slices.SortStableFunc(sp.dyn, byID)
+	p.syncBodies()
 	sp.collectPushes()
 
-	parents := world.Read[world.Parent](ctx, s)
 	dt := float32(1) / float32(max(ctx.Time().TickRate, 1))
 	for _, c := range p.chars {
 		b, t := bodies.Get(c.e), locals.Get(c.e)
@@ -281,6 +325,20 @@ func (p *Plugin) step(ctx *core.SystemCtx, w *core.World, s world.Store) {
 		}
 	}
 
+	p.syncJoints()
+	if !frozen {
+		sp.simulate(dt)
+		// Opening a write view marks the store dirty even if the loop
+		// below is empty. Static worlds need neither write view.
+		if len(sp.d.bodies) != 0 {
+			p.rigid = world.Write[physics.RigidBody](ctx, s)
+		}
+		if len(sp.d.breaks) != 0 {
+			p.joints = world.Write[physics.Joint](ctx, s)
+		}
+		p.writeBodies()
+		p.writeJoints()
+	}
 	sp.triggers()
 }
 
@@ -289,15 +347,32 @@ func (p *Plugin) collider(e world.Entity) bool {
 	var sh shape
 	fromCollider(&sh, c, g.Position, g.Rotation, g.Scale)
 	sh.id = p.store.ID(e)
+	if b := p.rigid.Get(e); b != nil {
+		why := p.refusal(e, c, b, &sh)
+		if why == "" {
+			p.refs = append(p.refs, charRef{id: sh.id, e: e})
+			return true
+		}
+		p.sp.d.refuse(sh.id, why)
+	}
+	if c.Motion == physics.MotionKinematic {
+		sh.turn = normQuat(g.Rotation)
+	}
+	p.add(c, &sh)
+	return true
+}
+
+// add files the shape sh of collider c in the step's lists.
+func (p *Plugin) add(c *physics.Collider, sh *shape) {
 	if !finite3(sh.lo) || !finite3(sh.hi) || (sh.isMesh && !finite3(sh.half)) {
-		return true // a non-finite collider is ignored (§15)
+		return // a non-finite collider is ignored (§15)
 	}
 	if !c.Trigger && c.Motion == physics.MotionKinematic {
-		p.sp.kin = append(p.sp.kin, sh)
+		p.sp.kin = append(p.sp.kin, *sh)
 	}
 	if sh.isMesh {
 		if sh.mesh == (uuid.UUID{}) || p.reg == nil {
-			return true // no mesh, or no registry to load it from
+			return // no mesh, or no registry
 		}
 		var loading bool
 		sh.rev, loading = p.meshRev(sh.mesh)
@@ -306,23 +381,22 @@ func (p *Plugin) collider(e world.Entity) bool {
 		}
 		switch {
 		case c.Trigger:
-			p.sp.trig = p.triangles(p.sp.trig, &sh)
+			p.sp.trig = p.triangles(p.sp.trig, sh)
 		case c.Motion == physics.MotionKinematic:
-			p.sp.dyn = p.triangles(p.sp.dyn, &sh)
+			p.sp.dyn = p.triangles(p.sp.dyn, sh)
 		default:
-			p.sp.scan = append(p.sp.scan, sh)
+			p.sp.scan = append(p.sp.scan, *sh)
 		}
-		return true
+		return
 	}
 	switch {
 	case c.Trigger:
-		p.sp.trig = append(p.sp.trig, sh)
+		p.sp.trig = append(p.sp.trig, *sh)
 	case c.Motion == physics.MotionKinematic:
-		p.sp.dyn = append(p.sp.dyn, sh)
+		p.sp.dyn = append(p.sp.dyn, *sh)
 	default:
-		p.sp.scan = append(p.sp.scan, sh)
+		p.sp.scan = append(p.sp.scan, *sh)
 	}
-	return true
 }
 
 func (p *Plugin) character(e world.Entity) bool {
@@ -331,36 +405,35 @@ func (p *Plugin) character(e world.Entity) bool {
 }
 
 // triggers finds this tick's trigger overlaps and turns the difference
-// from the last tick's into events.
+// from the last tick's into events. A mesh trigger is a run of triangles
+// with one ID in sp.trig, and a moving mesh a run in sp.dyn: a pair is
+// recorded once, when any of its triangles overlap.
 func (sp *space) triggers() {
 	sp.prev, sp.pairs = sp.pairs, sp.prev[:0]
-	mesh := false
-	for ti := range sp.trig {
+	for ti := 0; ti < len(sp.trig); {
 		tr := &sp.trig[ti]
-		mesh = mesh || tr.tri
+		tj, lo, hi := ti+1, tr.lo, tr.hi
+		for tj < len(sp.trig) && sp.trig[tj].id == tr.id {
+			lo, hi = vmin(lo, sp.trig[tj].lo), vmax(hi, sp.trig[tj].hi)
+			tj++
+		}
+		run := sp.trig[ti:tj]
+		ti = tj
 		for ci := range sp.dyn {
 			c := &sp.dyn[ci]
-			if tr.id == c.id || tr.mask&c.layer == 0 || !overlaps(tr.lo, tr.hi, c.lo, c.hi) {
+			if tr.id == c.id || tr.mask&c.layer == 0 || !overlaps(lo, hi, c.lo, c.hi) {
 				continue
 			}
 			if n := len(sp.pairs); n > 0 && sp.pairs[n-1].trigger == tr.id && sp.pairs[n-1].other == c.id {
 				continue
 			}
-			if triggerOverlap(tr, c) {
-				sp.pairs = append(sp.pairs, pair{trigger: tr.id, other: c.id})
+			for k := range run {
+				if overlaps(run[k].lo, run[k].hi, c.lo, c.hi) && shapesOverlap(&run[k], c) {
+					sp.pairs = append(sp.pairs, pair{trigger: tr.id, other: c.id})
+					break
+				}
 			}
 		}
-	}
-	if mesh {
-		// A mesh trigger is many triangles with one ID: its pairs repeat
-		// and arrive out of order.
-		slices.SortFunc(sp.pairs, func(a, b pair) int {
-			if c := compareUUID(a.trigger, b.trigger); c != 0 {
-				return c
-			}
-			return compareUUID(a.other, b.other)
-		})
-		sp.pairs = slices.Compact(sp.pairs)
 	}
 	sp.events = sp.events[:0]
 	i, j := 0, 0

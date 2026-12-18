@@ -3,10 +3,10 @@
 package physics
 
 import (
-	"math"
 	"uuid"
 
 	"github.com/trogonengine/core/contracts/physics"
+	"github.com/trogonengine/core/exact"
 )
 
 // mover moves one character body through the space.
@@ -34,7 +34,7 @@ func (m *mover) floor(n vec3) bool { return n[1] >= m.cosMax }
 // where it ends. It updates the body's Velocity, OnFloor and FloorNormal.
 func (m *mover) move(pos vec3, dt float32) vec3 {
 	b := m.b
-	m.cosMax = float32(math.Cos(float64(clamp(b.MaxSlope, 0, 1.5707964))))
+	m.cosMax = float32(exact.Cos(float64(clamp(b.MaxSlope, 0, 1.5707964))))
 	wasOnFloor := b.OnFloor
 	onFloor, floorN := false, vec3{}
 
@@ -68,6 +68,9 @@ func (m *mover) move(pos vec3, dt float32) vec3 {
 				motion = vec3{} // what the step did not carry is dropped this tick
 				continue
 			}
+		}
+		if !m.floor(n) {
+			m.sp.shove(h, v, dt)
 		}
 		switch {
 		case m.floor(n):
@@ -195,6 +198,12 @@ func (m *mover) depenetrate(pos vec3, onFloor *bool, floorN *vec3) vec3 {
 		for _, i := range m.sp.cand {
 			c := m.sp.at(i).distance(p, q, m.b.Radius)
 			if c.dist < -1e-5 && (!found || c.dist < deepest.dist) {
+				deepest, found = c, true
+			}
+		}
+		if len(m.sp.grounds) > 0 {
+			c, _, ok := m.sp.groundDistance(p, q, m.b.Radius, 0, m.b.Mask)
+			if ok && c.dist < -1e-5 && (!found || c.dist < deepest.dist) {
 				deepest, found = c, true
 			}
 		}

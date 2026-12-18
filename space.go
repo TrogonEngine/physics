@@ -28,14 +28,21 @@ type space struct {
 	order      []int   // scan indices in stable ID order, validated each tick
 	loading    int     // mesh colliders whose mesh is not loaded yet
 	tree       bvh
-	dyn        []shape // kinematic colliders and characters, sorted by stable ID
+	dyn        []shape // kinematic colliders, characters and rigid bodies, sorted by stable ID
 	trig       []shape // trigger colliders, sorted by stable ID
 	rebuilt    uint64  // how many times the BVH was built (for tests)
 
-	cand []int32 // query scratch: statics, then len(statics)+dynamic index
+	cand []int32       // query scratch: statics, then len(statics)+dynamic index, then triggers (query)
+	hits []physics.Hit // RayCastAll scratch
 
 	pairs, prev []pair
 	events      []physics.TriggerEvent
+
+	grounds  []ground   // by ID
+	ploughed []ploughed // where grounds changed since the last step, by ID
+	soil     soil       // what is near the query under way
+
+	d dynamics // rigid bodies
 }
 
 type pair struct{ trigger, other uuid.UUID }
@@ -53,7 +60,10 @@ func (sp *space) at(i int32) *shape {
 	if int(i) < len(sp.statics) {
 		return &sp.statics[i]
 	}
-	return &sp.dyn[int(i)-len(sp.statics)]
+	if j := int(i) - len(sp.statics); j < len(sp.dyn) {
+		return &sp.dyn[j]
+	}
+	return &sp.trig[int(i)-len(sp.statics)-len(sp.dyn)]
 }
 
 // candidates fills sp.cand with the blocking shapes on a layer in mask
@@ -81,6 +91,7 @@ func (sp *space) candidates(lo, hi vec3, mask uint32, ignore uuid.UUID) {
 // sweepHit is where a sweep stopped.
 type sweepHit struct {
 	dist   float32 // travelled
+	gap    float32 // from there to the shape
 	normal vec3
 	point  vec3
 	id     uuid.UUID
@@ -96,11 +107,26 @@ func (sp *space) sweep(p, q vec3, r float32, dir vec3, maxDist float32, mask uin
 	return sp.sweepExcept(p, q, r, dir, maxDist, mask, ignore, uuid.UUID{})
 }
 func (sp *space) sweepExcept(p, q vec3, r float32, dir vec3, maxDist float32, mask uint32, ignore, pusher uuid.UUID) sweepHit {
+	lo, hi := sweptBounds(p, q, r, dir, maxDist)
+	sp.candidates(lo, hi, mask, ignore)
+	h := sp.advance(p, q, r, dir, maxDist, pusher)
+	if len(sp.grounds) > 0 {
+		h = sp.sweepGrounds(p, q, r, dir, mask, h)
+	}
+	return h
+}
+
+// sweptBounds is the bounds of a sweep, with the skin around them.
+func sweptBounds(p, q vec3, r float32, dir vec3, maxDist float32) (lo, hi vec3) {
 	end := scale(dir, maxDist)
 	pad := vec3{r + skin, r + skin, r + skin}
-	lo := sub(vmin(vmin(p, q), vmin(add(p, end), add(q, end))), pad)
-	hi := add(vmax(vmax(p, q), vmax(add(p, end), add(q, end))), pad)
-	sp.candidates(lo, hi, mask, ignore)
+	lo = sub(vmin(vmin(p, q), vmin(add(p, end), add(q, end))), pad)
+	hi = add(vmax(vmax(p, q), vmax(add(p, end), add(q, end))), pad)
+	return lo, hi
+}
+
+// advance is a sweep against the shapes in sp.cand but pusher's.
+func (sp *space) advance(p, q vec3, r float32, dir vec3, maxDist float32, pusher uuid.UUID) sweepHit {
 	t := float32(0)
 	for range 32 {
 		gap := maxDist - t
@@ -125,7 +151,7 @@ func (sp *space) sweepExcept(p, q vec3, r float32, dir vec3, maxDist float32, ma
 			gap = min(gap, c.dist-skin)
 		}
 		if blocked {
-			return sweepHit{dist: t, normal: best.normal, point: best.point, id: bestID, hit: true}
+			return sweepHit{dist: t, gap: best.dist, normal: best.normal, point: best.point, id: bestID, hit: true}
 		}
 		if gap <= 1e-6 {
 			break
@@ -170,6 +196,9 @@ func (sp *space) ray(origin, d vec3, maxDist float32, mask uint32, ignore uuid.U
 		}
 		best, found = physics.Hit{Entity: s.id, Point: madd(origin, d, t), Normal: n, Distance: t}, true
 	}
+	if len(sp.grounds) > 0 {
+		return sp.rayGrounds(origin, d, maxDist, mask, best, found)
+	}
 	return best, found
 }
 
@@ -188,13 +217,16 @@ func (sp *space) SphereCast(origin mgl32.Vec3, radius float32, dir mgl32.Vec3, m
 
 // capture copies the visible geometry too: queries between restore and
 // the next physics tick must not see the future branch. Scratch and BVH
-// traversal state are rebuilt. Restoring itself emits no new events.
+// traversal state are rebuilt, and the heights of the grounds, which never
+// change, are shared. Restoring itself emits no new events.
 func (sp *space) capture() (func() error, error) {
 	saved := space{
 		kin: slices.Clone(sp.kin), crushed: slices.Clone(sp.crushed),
 		statics: slices.Clone(sp.statics), keys: slices.Clone(sp.keys),
 		dyn: slices.Clone(sp.dyn), trig: slices.Clone(sp.trig), loading: sp.loading,
 		pairs: slices.Clone(sp.pairs), rebuilt: sp.rebuilt,
+		grounds: slices.Clone(sp.grounds), ploughed: slices.Clone(sp.ploughed),
+		d: sp.d.clone(),
 	}
 	return func() error {
 		*sp = saved
@@ -205,6 +237,9 @@ func (sp *space) capture() (func() error, error) {
 		sp.dyn = slices.Clone(saved.dyn)
 		sp.trig = slices.Clone(saved.trig)
 		sp.pairs = slices.Clone(saved.pairs)
+		sp.grounds = slices.Clone(saved.grounds)
+		sp.ploughed = slices.Clone(saved.ploughed)
+		sp.d = saved.d.clone()
 		sp.tree.build(sp.statics)
 		return nil
 	}, nil
@@ -222,6 +257,11 @@ func (sp *space) PlaceSphere(hand, spot vec3, radius float32, mask uint32) (phys
 	sp.candidates(sub(hand, pad), add(hand, pad), mask, uuid.UUID{})
 	for _, i := range sp.cand {
 		if sp.at(i).distance(hand, hand, radius).dist < 0 {
+			return physics.Hit{}, false
+		}
+	}
+	if len(sp.grounds) > 0 {
+		if c, _, ok := sp.groundDistance(hand, hand, radius, 0, mask); ok && c.dist < 0 {
 			return physics.Hit{}, false
 		}
 	}

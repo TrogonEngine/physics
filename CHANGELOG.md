@@ -1,5 +1,37 @@
 # Changelog
 
+## v0.1.0-alpha.5 - 2026-12-16
+
+### Added
+
+- feat(ragdoll): fall like a person ([#20](https://github.com/TrogonEngine/physics/pull/20))
+- feat: stand on terrain ([#18](https://github.com/TrogonEngine/physics/pull/18))
+- feat(flat): rigid bodies, joints and contact events in 2D ([#15](https://github.com/TrogonEngine/physics/pull/15))
+- feat: joints with limits, motors, springs and break forces ([#13](https://github.com/TrogonEngine/physics/pull/13))
+
+### Fixed
+
+- fix(ragdoll): wait for joints without an error ([#21](https://github.com/TrogonEngine/physics/pull/21))
+- fix: step the same on every processor ([#19](https://github.com/TrogonEngine/physics/pull/19))
+
+[Full comparison](https://github.com/TrogonEngine/physics/compare/v0.1.0-alpha.4...v0.1.0-alpha.5)
+
+## v0.1.0-alpha.4 - 2026-12-16
+
+### Added
+
+- feat: simulate rigid bodies ([#11](https://github.com/TrogonEngine/physics/pull/11))
+- feat: add 2D collision and characters in package flat ([#10](https://github.com/TrogonEngine/physics/pull/10))
+
+[Full comparison](https://github.com/TrogonEngine/physics/compare/v0.1.0-alpha.3...v0.1.0-alpha.4)
+
+## v0.1.0-alpha.3 - 2026-12-14
+
+### Added
+
+- feat: implement capsule casts, all-hits rays, overlaps and mesh triggers ([#7](https://github.com/TrogonEngine/physics/pull/7))
+
+[Full comparison](https://github.com/TrogonEngine/physics/compare/v0.1.0-alpha.2...v0.1.0-alpha.3)
 ## v0.1.0-alpha.2 - 2026-12-13
 
 ### Fixed
