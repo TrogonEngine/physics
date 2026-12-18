@@ -11,8 +11,8 @@ import (
 	"github.com/trogonengine/core/contracts/physics"
 )
 
-// Terrain: the grounds of a space, kept apart from the BVH so that adding
-// or removing one rebuilds nothing else. What is near a query is found by
+// Height fields are kept apart from the BVH. Only optional finite decks
+// join the static colliders. What is near a query is found by
 // grid arithmetic (soil.go); shapes are tested in groundtouch.go, swept in
 // groundsweep.go and simulated in groundbody.go.
 //
@@ -82,6 +82,16 @@ func newGround(id uuid.UUID, g physics.Ground) ground {
 	for _, v := range g.Heights {
 		h.Float32(v)
 	}
+	if len(g.Decks) > 0 {
+		h.Uint64(uint64(len(g.Decks)))
+		for _, d := range g.Decks {
+			h.UUID(d.ID)
+			for k := range 3 {
+				h.Float32(d.Center[k])
+				h.Float32(d.HalfExtents[k])
+			}
+		}
+	}
 	n.sum = h.Sum64()
 	return n
 }
@@ -89,6 +99,11 @@ func newGround(id uuid.UUID, g physics.Ground) ground {
 func byGround(g ground, id uuid.UUID) int { return compareUUID(g.id, id) }
 
 // SetGround implements [physics.Space].
+// For a bridge or cave roof, put the lower floor in Heights and add boxes
+// to Decks. Each box has a unique collider ID, a world-space centre and
+// half extents, and inherits the ground layer. Keep both slices immutable.
+// Replacing or removing the ground also replaces or removes its decks.
+// See TestGroundDecks and TestGroundDeckBody in deck_test.go.
 func (sp *space) SetGround(id uuid.UUID, g physics.Ground) error {
 	if id == (uuid.UUID{}) {
 		return core.Codef(core.CodeInvalid, "physics: a ground cannot have the zero ID")
@@ -96,8 +111,32 @@ func (sp *space) SetGround(id uuid.UUID, g physics.Ground) error {
 	if err := g.Check(); err != nil {
 		return core.Codef(core.CodeInvalid, "physics: ground %s: %v", id, err)
 	}
-	n := newGround(id, g)
 	i, ok := slices.BinarySearchFunc(sp.grounds, id, byGround)
+	// Validate the complete replacement before touching the live space.
+	decks := len(g.Decks) > 0 || ok && len(sp.grounds[i].Decks) > 0
+	if sp.hasDecks || decks {
+		for _, d := range g.Decks {
+			if _, exists := slices.BinarySearchFunc(sp.grounds, d.ID, byGround); exists || d.ID == id {
+				return core.Codef(core.CodeInvalid, "physics: deck %s conflicts with a ground", d.ID)
+			}
+		}
+		for _, other := range sp.grounds {
+			if other.id == id {
+				continue
+			}
+			for _, existing := range other.Decks {
+				if existing.ID == id {
+					return core.Codef(core.CodeInvalid, "physics: ground %s conflicts with a deck", id)
+				}
+				for _, d := range g.Decks {
+					if existing.ID == d.ID {
+						return core.Codef(core.CodeInvalid, "physics: duplicate deck %s", d.ID)
+					}
+				}
+			}
+		}
+	}
+	n := newGround(id, g)
 	if ok {
 		sp.plough(&sp.grounds[i])
 		sp.grounds[i] = n
@@ -105,6 +144,9 @@ func (sp *space) SetGround(id uuid.UUID, g physics.Ground) error {
 		sp.grounds = slices.Insert(sp.grounds, i, n)
 	}
 	sp.plough(&n)
+	if decks {
+		sp.refreshDecks()
+	}
 	return nil
 }
 
@@ -113,7 +155,11 @@ func (sp *space) RemoveGround(id uuid.UUID) bool {
 	i, ok := slices.BinarySearchFunc(sp.grounds, id, byGround)
 	if ok {
 		sp.plough(&sp.grounds[i])
+		decks := len(sp.grounds[i].Decks) > 0
 		sp.grounds = slices.Delete(sp.grounds, i, i+1)
+		if decks {
+			sp.refreshDecks()
+		}
 	}
 	return ok
 }
@@ -396,4 +442,36 @@ func crossing(k int, size, o, d float64) float64 {
 		return (float64(float64(k)*size) - o) / d
 	}
 	return math.Inf(1)
+}
+
+// refreshDecks publishes a complete set of finite solids immediately,
+// including for queries between SetGround and the next simulation step.
+// Leave the component keys alone. Rebuilding those also calls addDecks.
+func (sp *space) refreshDecks() {
+	sp.statics = slices.DeleteFunc(sp.statics, func(s shape) bool { return s.deck })
+	sp.hasDecks = false
+	for i := range sp.grounds {
+		if len(sp.grounds[i].Decks) > 0 {
+			sp.hasDecks = true
+			break
+		}
+	}
+	sp.addDecks()
+	sp.tree.build(sp.statics)
+	sp.rebuilt++
+}
+
+func (sp *space) addDecks() {
+	if !sp.hasDecks {
+		return
+	}
+	for i := range sp.grounds {
+		g := &sp.grounds[i]
+		for _, d := range g.Decks {
+			s := shape{id: d.ID, box: true, deck: true, layer: g.Layer, mask: physics.AllLayers, center: d.Center, half: d.HalfExtents, rot: quat{W: 1}}
+			s.bounds()
+			sp.statics = append(sp.statics, s)
+		}
+	}
+	slices.SortStableFunc(sp.statics, byID)
 }

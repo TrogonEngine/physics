@@ -512,6 +512,7 @@ func (p *Plugin) statics(sp *space) {
 		}
 		sp.statics = p.triangles(sp.statics, k)
 	}
+	sp.addDecks()
 	sp.tree.build(sp.statics)
 	sp.rebuilt++
 }

@@ -38,6 +38,7 @@ type space struct {
 	pairs, prev []pair
 	events      []physics.TriggerEvent
 
+	hasDecks bool
 	grounds  []ground   // by ID
 	ploughed []ploughed // where grounds changed since the last step, by ID
 	soil     soil       // what is near the query under way
@@ -225,7 +226,7 @@ func (sp *space) capture() (func() error, error) {
 		statics: slices.Clone(sp.statics), keys: slices.Clone(sp.keys),
 		dyn: slices.Clone(sp.dyn), trig: slices.Clone(sp.trig), loading: sp.loading,
 		pairs: slices.Clone(sp.pairs), rebuilt: sp.rebuilt,
-		grounds: slices.Clone(sp.grounds), ploughed: slices.Clone(sp.ploughed),
+		hasDecks: sp.hasDecks, grounds: slices.Clone(sp.grounds), ploughed: slices.Clone(sp.ploughed),
 		d: sp.d.clone(),
 	}
 	return func() error {

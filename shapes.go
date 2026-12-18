@@ -13,6 +13,7 @@ import (
 type shape struct {
 	id      uuid.UUID
 	box     bool
+	deck    bool // static box owned by a ground
 	tri     bool // a triangle a-b-c
 	trigger bool
 	char    bool // a character
