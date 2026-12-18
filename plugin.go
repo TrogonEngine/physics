@@ -224,13 +224,13 @@ func (p *Plugin) step(ctx *core.SystemCtx, w *core.World, s world.Store) {
 		return
 	}
 	p.cols = world.Read[physics.Collider](ctx, s)
-	bodies := world.Write[physics.CharacterBody](ctx, s)
-	locals := world.Write[world.Transform](ctx, s)
-	p.globals = world.Write[world.GlobalTransform](ctx, s)
-	globals := p.globals
+	// Scanning colliders only reads transforms. Opening a write view
+	// would invalidate cached scene data even in a stationary world.
+	p.globals = world.Read[world.GlobalTransform](ctx, s)
+	p.locals = world.Read[world.Transform](ctx, s)
 	parents := world.Read[world.Parent](ctx, s)
-	p.locals, p.parents, p.rigid = locals, parents, world.Write[physics.RigidBody](ctx, s)
-	p.joints = world.Write[physics.Joint](ctx, s)
+	p.parents, p.rigid = parents, world.Read[physics.RigidBody](ctx, s)
+	p.joints = world.Read[physics.Joint](ctx, s)
 	p.store, p.sp = s, sp
 	defer func() {
 		p.store, p.sp = nil, nil
@@ -248,10 +248,8 @@ func (p *Plugin) step(ctx *core.SystemCtx, w *core.World, s world.Store) {
 	sp.d.refused, sp.d.refusedWas = sp.d.refusedWas[:0], sp.d.refused
 	s.Each(p.withColliders, p.visitCollider)
 	s.Each(p.withBodies, p.visitBody)
-	slices.SortFunc(sp.scan, byID)
-	slices.SortStableFunc(sp.trig, byID) // a mesh trigger's triangles stay in index order
-	if !slices.Equal(sp.scan, sp.keys) {
-		sp.keys, sp.scan = sp.scan, sp.keys
+	slices.SortStableFunc(sp.trig, byID) // keep mesh triangle order
+	if sp.syncStaticKeys() {
 		p.statics(sp)
 	}
 	frozen := sp.loading > 0
@@ -260,6 +258,15 @@ func (p *Plugin) step(ctx *core.SystemCtx, w *core.World, s world.Store) {
 	p.chars = p.chars[:0]
 	s.Each(p.withChars, p.visitChar)
 	slices.SortFunc(p.chars, func(a, b charRef) int { return compareUUID(a.id, b.id) })
+	var bodies world.View[physics.CharacterBody, *physics.CharacterBody]
+	if len(p.refs) > 0 || len(p.chars) > 0 {
+		p.locals = world.Write[world.Transform](ctx, s)
+		p.globals = world.Write[world.GlobalTransform](ctx, s)
+	}
+	locals, globals := p.locals, p.globals
+	if len(p.chars) > 0 {
+		bodies = world.Write[physics.CharacterBody](ctx, s)
+	}
 	for _, c := range p.chars {
 		var sh shape
 		pos := locals.Get(c.e).Position
@@ -321,6 +328,14 @@ func (p *Plugin) step(ctx *core.SystemCtx, w *core.World, s world.Store) {
 	p.syncJoints()
 	if !frozen {
 		sp.simulate(dt)
+		// Opening a write view marks the store dirty even if the loop
+		// below is empty. Static worlds need neither write view.
+		if len(sp.d.bodies) != 0 {
+			p.rigid = world.Write[physics.RigidBody](ctx, s)
+		}
+		if len(sp.d.breaks) != 0 {
+			p.joints = world.Write[physics.Joint](ctx, s)
+		}
 		p.writeBodies()
 		p.writeJoints()
 	}
@@ -446,6 +461,43 @@ func (sp *space) triggers() {
 			i, j = i+1, j+1
 		}
 	}
+}
+
+// syncStaticKeys compares the current scan against the BVH inputs. Usually
+// the ECS traversal order is unchanged, even if characters are moving.
+// Sorting only indices avoids moving whole shapes when that order changes.
+func (sp *space) syncStaticKeys() bool {
+	if len(sp.order) == len(sp.scan) && len(sp.keys) == len(sp.scan) {
+		match := true
+		for i, slot := range sp.order {
+			if sp.keys[i] != sp.scan[slot] {
+				match = false
+				break
+			}
+		}
+		if match {
+			return false
+		}
+	} else {
+		sp.order = slices.Grow(sp.order[:0], len(sp.scan))[:len(sp.scan)]
+		for i := range sp.order {
+			sp.order[i] = i
+		}
+	}
+	compare := func(i, j int) int { return compareUUID(sp.scan[i].id, sp.scan[j].id) }
+	// A store can reorder or replace entities without changing the count.
+	// Update the permutation before comparing all shape fields, including
+	// the mesh revision. A pure reorder must not rebuild the BVH.
+	slices.SortFunc(sp.order, compare)
+	changed := len(sp.keys) != len(sp.order)
+	sp.keys = slices.Grow(sp.keys[:0], len(sp.order))[:len(sp.order)]
+	for i, slot := range sp.order {
+		if changed || sp.keys[i] != sp.scan[slot] {
+			sp.keys[i] = sp.scan[slot]
+			changed = true
+		}
+	}
+	return changed
 }
 
 // statics rebuilds the static shapes and the BVH from sp.keys: each mesh

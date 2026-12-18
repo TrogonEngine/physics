@@ -25,6 +25,7 @@ type space struct {
 	statics    []shape // static colliders and mesh triangles, sorted by stable ID
 	keys       []shape // the static colliders statics was built from (a mesh is one record)
 	scan       []shape // this tick's static colliders, compared with keys
+	order      []int   // scan indices in stable ID order, validated each tick
 	loading    int     // mesh colliders whose mesh is not loaded yet
 	tree       bvh
 	dyn        []shape // kinematic colliders, characters and rigid bodies, sorted by stable ID
