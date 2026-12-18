@@ -99,6 +99,11 @@ func newGround(id uuid.UUID, g physics.Ground) ground {
 func byGround(g ground, id uuid.UUID) int { return compareUUID(g.id, id) }
 
 // SetGround implements [physics.Space].
+// For a bridge or cave roof, put the lower floor in Heights and add boxes
+// to Decks. Each box has a unique collider ID, a world-space centre and
+// half extents, and inherits the ground layer. Keep both slices immutable.
+// Replacing or removing the ground also replaces or removes its decks.
+// See TestGroundDecks and TestGroundDeckBody in deck_test.go.
 func (sp *space) SetGround(id uuid.UUID, g physics.Ground) error {
 	if id == (uuid.UUID{}) {
 		return core.Codef(core.CodeInvalid, "physics: a ground cannot have the zero ID")
