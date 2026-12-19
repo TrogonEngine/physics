@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.1.0-alpha.6 - 2026-12-19
+
+### Changed
+
+- Handle shallow casts and select the strongest manifold contact ([#26](https://github.com/TrogonEngine/physics/pull/26))
+- Connect Trogon Physics to the GitHub Pages guides ([#25](https://github.com/TrogonEngine/physics/pull/25))
+- Stabilize stationary colliders and track ground contacts on decks ([#23](https://github.com/TrogonEngine/physics/pull/23))
+- Add physics queries and keep static collider ordering deterministic ([#22](https://github.com/TrogonEngine/physics/pull/22))
+
+[Full comparison](https://github.com/TrogonEngine/physics/compare/v0.1.0-alpha.5...v0.1.0-alpha.6)
+
 ## v0.1.0-alpha.5 - 2026-12-16
 
 ### Added
