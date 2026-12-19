@@ -29,8 +29,8 @@
 // surface near a query), groundtouch.go, groundsweep.go and groundbody.go.
 // Grounds are in none of the lists above.
 //
-// Not yet: a spatial hash for the dynamic list (a linear scan is
-// faster at the counts of the reference game).
+// Repeated local queries over large dynamic lists use a spatial hash.
+// Small scenes and long casts use a linear scan.
 package physics
 
 import (
@@ -241,6 +241,7 @@ func (p *Plugin) step(ctx *core.SystemCtx, w *core.World, s world.Store) {
 	}()
 
 	// Colliders.
+	sp.grid.reset()
 	sp.prior, sp.kin = sp.kin, sp.prior[:0]
 	sp.crushed = sp.crushed[:0]
 	sp.scan, sp.dyn, sp.trig, sp.loading = sp.scan[:0], sp.dyn[:0], sp.trig[:0], 0
@@ -322,6 +323,7 @@ func (p *Plugin) step(ctx *core.SystemCtx, w *core.World, s world.Store) {
 		if i, ok := slices.BinarySearchFunc(sp.dyn, c.id, func(sh shape, id uuid.UUID) int { return compareUUID(sh.id, id) }); ok {
 			characterShape(&sp.dyn[i], b, end)
 			sp.dyn[i].id = c.id
+			sp.grid.update(i, &sp.dyn[i])
 		}
 	}
 

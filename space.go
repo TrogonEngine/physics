@@ -28,6 +28,7 @@ type space struct {
 	order      []int   // scan indices in stable ID order, validated each tick
 	loading    int     // mesh colliders whose mesh is not loaded yet
 	tree       bvh
+	grid       dynamicGrid
 	dyn        []shape // kinematic colliders, characters and rigid bodies, sorted by stable ID
 	trig       []shape // trigger colliders, sorted by stable ID
 	rebuilt    uint64  // how many times the BVH was built (for tests)
@@ -72,9 +73,11 @@ func (sp *space) at(i int32) *shape {
 func (sp *space) candidates(lo, hi vec3, mask uint32, ignore uuid.UUID) {
 	sp.cand = sp.tree.overlap(sp.statics, lo, hi, sp.cand[:0])
 	n := len(sp.statics)
-	for i := range sp.dyn {
-		if overlaps(lo, hi, sp.dyn[i].lo, sp.dyn[i].hi) {
-			sp.cand = append(sp.cand, int32(n+i))
+	if len(sp.dyn) < dynamicThreshold || !sp.indexedCandidates(lo, hi, n) {
+		for i := range sp.dyn {
+			if overlaps(lo, hi, sp.dyn[i].lo, sp.dyn[i].hi) {
+				sp.cand = append(sp.cand, int32(n+i))
+			}
 		}
 	}
 	k := 0

@@ -793,6 +793,7 @@ func (b *body) place(sp *space, com vec3, rot quat) {
 		sh.a, sh.b = sub(com, arm), add(com, arm)
 	}
 	sh.bounds()
+	sp.grid.update(int(b.dyn), sh)
 }
 
 // rest puts to sleep the groups of touching and joined bodies that have all
@@ -847,6 +848,7 @@ func (d *dynamics) rest(sp *space, dt float32) {
 		b.asleep, b.v, b.w = true, vec3{}, vec3{}
 		b.endPos, b.endRot, b.moved = b.pos, b.rot, false
 		sp.dyn[b.dyn] = b.sh
+		sp.grid.update(int(b.dyn), &sp.dyn[b.dyn])
 	}
 }
 
