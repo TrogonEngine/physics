@@ -198,16 +198,21 @@ func (p *poly) cast(d vec, dist, margin, slop float64) impact {
 // clip is cast for a polygon with sharp corners.
 func (p *poly) clip(im *impact, d vec, outer, inner float64) {
 	in, out, best := math.Inf(-1), math.Inf(1), -1
+	enter := math.Inf(-1)
 	for i := range p.n {
-		f, den := -dot(p.m[i], p.v[i])-inner, dot(p.m[i], d)
+		plane := -dot(p.m[i], p.v[i])
+		f, den := plane-inner, dot(p.m[i], d)
 		switch {
 		case math.Abs(den) < 1e-12:
 			if f >= 0 {
 				return
 			}
 		case den < 0:
-			if t := -f / den; t > in {
-				in, best = t, i
+			// The inset filters grazes. The actual surface determines
+			// the hit time and normal, even at a nearly parallel edge.
+			in = max(in, -f/den)
+			if t := (outer - plane) / den; t > enter {
+				enter, best = t, i
 			}
 		default:
 			out = min(out, -f/den)
@@ -220,7 +225,7 @@ func (p *poly) clip(im *impact, d vec, outer, inner float64) {
 	if f < -2*graze {
 		return // already past that face
 	}
-	im.t, im.n, im.hit = max(0, -f/dot(p.m[best], d)), p.m[best], true
+	im.t, im.n, im.hit = max(0, enter), p.m[best], true
 	im.deep = max(im.t, in)
 }
 
