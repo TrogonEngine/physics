@@ -83,7 +83,7 @@ type request struct {
 type touching struct {
 	body, other   uuid.UUID
 	point, normal vec3
-	impulse       float32
+	impulse, peak float32
 	awake         bool
 }
 
@@ -932,8 +932,8 @@ func (d *dynamics) feel(m *manifold, awake bool) {
 			hardest, at = c.sum, c.p
 		}
 	}
-	if t.normal == (vec3{}) || total > t.impulse {
-		t.point, t.normal = at, m.n
+	if t.normal == (vec3{}) || hardest > t.peak {
+		t.point, t.normal, t.peak = at, m.n, hardest
 	}
 	t.impulse += total
 }

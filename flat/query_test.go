@@ -199,6 +199,14 @@ func TestRayDownSeam(t *testing.T) {
 	}
 }
 
+func TestCastNearlyParallelToEdge(t *testing.T) {
+	s := space(t, rect(1, 2, .5, 6, 1.5))
+	h, ok := s.Cast(Box(v2{.5, .5}), v2{}, 0, v2{1, 5e-6}, 5, 1)
+	if !ok || !near(h.Distance, 1.5, 1e-5) || h.Normal != (v2{-1, 0}) {
+		t.Fatalf("hit = %v, %+v", ok, h)
+	}
+}
+
 func TestShapeCast(t *testing.T) {
 	s := space(t, rect(1, 2, -1, 4, 1), rect(2, -10, -3, 10, -2))
 	r2 := float32(math.Sqrt2)

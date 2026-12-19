@@ -8,6 +8,19 @@ import (
 	"github.com/go-gl/mathgl/mgl32"
 )
 
+func TestContactUsesHardestPointAcrossManifolds(t *testing.T) {
+	var d dynamics
+	m := manifold{count: 2, n: vec3{0, 1, 0}}
+	m.pts[0].sum, m.pts[1].sum = 3, 3
+	d.feel(&m, true)
+	m.count, m.n = 1, vec3{1, 0, 0}
+	m.pts[0].sum, m.pts[0].p = 5, vec3{1, 2, 3}
+	d.feel(&m, true)
+	if c := d.touch[0]; c.normal != m.n || c.point != m.pts[0].p || c.impulse != 11 {
+		t.Fatalf("contact = %+v", c)
+	}
+}
+
 // randomSolid is a box, ball or capsule near the origin.
 func randomSolid(r *rand.Rand) shape {
 	f := func(lo, hi float32) float32 { return lo + (hi-lo)*r.Float32() }
