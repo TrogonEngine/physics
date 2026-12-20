@@ -277,7 +277,17 @@ func (d *dynamics) solve(dt float32) {
 				continue
 			}
 			s := &d.slots[i]
-			s.v = scale(madd(s.v, d.gravity, float32(b.def.GravityScale*h)), 1/(1+float32(b.def.LinearDamping*h)))
+			s.v = madd(s.v, d.gravity, float32(b.def.GravityScale*h))
+			if len(d.pushed) > 0 {
+				w := &d.pushed[i]
+				if w.force != (vec3{}) {
+					s.v = madd(s.v, w.force, float32(s.im*h))
+				}
+				if w.torque != (vec3{}) {
+					s.w = madd(s.w, s.turned(w.torque), h)
+				}
+			}
+			s.v = scale(s.v, 1/(1+float32(b.def.LinearDamping*h)))
 			s.w = scale(s.w, 1/(1+float32(b.def.AngularDamping*h)))
 		}
 		for i := range d.pins {
