@@ -40,3 +40,6 @@ func (*meshRegistry) Subscribe(func(assets.Event)) func() { return func() {} }
 
 // Hold makes the meshes pending, or ready again.
 func (p *MeshPlugin) Hold(hold bool) { p.reg.ready = !hold }
+
+// Rebuilt returns how many times the space's BVH was built.
+func Rebuilt(sp any) uint64 { return sp.(*space).rebuilt }

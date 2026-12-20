@@ -450,6 +450,41 @@ func TestStepAllocatesNothing(t *testing.T) {
 	_ = busy
 }
 
+// Statics that stand still keep the tree; one that moves, goes or comes
+// rebuilds it once.
+func TestStillStaticsKeepTheTree(t *testing.T) {
+	sc := newScene(t)
+	sc.floor()
+	var walls []world.Entity
+	for i := range 20 {
+		walls = append(walls, sc.solid(100+i, vec3{float32(i) * 2, 1, 5}, ident(), cube(.5)))
+	}
+	sc.body(1, vec3{0, 3, 0}, ident(), cube(.5), nil)
+	sc.tick(2)
+	n := physicsplugin.Rebuilt(sc.sp)
+	check := func(want uint64) {
+		t.Helper()
+		sc.tick(1)
+		if got := physicsplugin.Rebuilt(sc.sp) - n; got != want {
+			t.Fatalf("%d rebuilds, want %d", got, want)
+		}
+		sc.tick(5)
+		if got := physicsplugin.Rebuilt(sc.sp) - n; got != want {
+			t.Fatalf("%d rebuilds while still, want %d", got, want)
+		}
+	}
+	check(0)
+	sc.xf(walls[3]).Position[1] = 2
+	check(1)
+	if err := sc.s.Destroy(walls[5]); err != nil {
+		t.Fatal(err)
+	}
+	sc.solid(200, vec3{-3, 1, 5}, ident(), cube(.5))
+	check(2)
+	sc.s.Get(walls[7], physics.ColliderComponentID).(*physics.Collider).HalfExtents[0] = 1
+	check(3)
+}
+
 func TestRefused(t *testing.T) {
 	nan, inf := float32(math.NaN()), float32(math.Inf(1))
 	mesh := physics.DefaultCollider()

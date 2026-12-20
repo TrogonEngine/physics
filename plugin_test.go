@@ -81,7 +81,7 @@ func TestMeshTriggerCollider(t *testing.T) {
 			var sh shape
 			fromCollider(&sh, &c, tr.pos, mgl32.QuatIdent(), vec3{2, 2, 2})
 			sh.id = id(tr.n)
-			p.add(&c, &sh)
+			p.add(&c, &sh, nil)
 		}
 		slices.SortStableFunc(sp.trig, byID)
 		sp.dyn = append(sp.dyn, charShape(5, vec3{x, -.5, 0}, .3, 1.2))

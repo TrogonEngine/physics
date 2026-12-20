@@ -41,10 +41,10 @@ type body struct {
 	moved  bool // endPos and endRot are to be written
 }
 
-// refusal returns why the body b with collider c and shape sh is not
-// simulated, or "".
-func (p *Plugin) refusal(e world.Entity, c *physics.Collider, b *physics.RigidBody, sh *shape) string {
+// refusal returns why the body b with collider m is not simulated, or "".
+func (p *Plugin) refusal(e world.Entity, m *seenCollider, b *physics.RigidBody) string {
 	least := func(x, lo float32) bool { return finite(x) && x >= lo }
+	c, sh := &m.c, &m.sh
 	switch {
 	case p.store.Has(e, physics.CharacterBodyComponentID):
 		return "a character cannot be a rigid body"
@@ -54,7 +54,7 @@ func (p *Plugin) refusal(e world.Entity, c *physics.Collider, b *physics.RigidBo
 		return "a mesh collider cannot be a rigid body: use a box, a sphere or a capsule"
 	case p.locals.Get(e) == nil:
 		return "no world.transform"
-	case !finite3(sh.lo) || !finite3(sh.hi) || !finite3(p.globals.Get(e).Position):
+	case !finite3(sh.lo) || !finite3(sh.hi) || !finite3(m.g.Position):
 		return "the collider or the transform is not finite"
 	case sh.box && !(sh.half[0] > 0 && sh.half[1] > 0 && sh.half[2] > 0), !sh.box && !(sh.radius > 0):
 		return "the shape has no volume"
@@ -69,7 +69,7 @@ func (p *Plugin) refusal(e world.Entity, c *physics.Collider, b *physics.RigidBo
 	case !finite(b.GravityScale):
 		return "gravity_scale must be finite"
 	}
-	if im, in := massOf(sh, b.Mass); !finite(im) || !finite3(in) || !finite3(inverse(in)) || !(min(in[0], in[1], in[2]) > 0) {
+	if im, in := m.massOf(b.Mass); !finite(im) || !finite3(in) || !finite3(inverse(in)) || !(min(in[0], in[1], in[2]) > 0) {
 		return "the mass does not suit the shape's size"
 	}
 	return ""
@@ -149,7 +149,7 @@ func (p *Plugin) syncBodies() {
 	if len(p.refs) == 0 && len(d.was) == 0 {
 		return
 	}
-	slices.SortFunc(p.refs, func(a, b charRef) int { return compareUUID(a.id, b.id) })
+	sp.bodyOrder.sort(p.refs)
 	k := 0
 	for _, r := range p.refs {
 		for k < len(d.was) && compareUUID(d.was[k].id, r.id) < 0 {
@@ -158,7 +158,7 @@ func (p *Plugin) syncBodies() {
 		}
 		d.bodies = append(d.bodies, body{id: r.id})
 		b := &d.bodies[len(d.bodies)-1]
-		p.load(r.e, b)
+		p.load(r, b)
 		if k == len(d.was) || d.was[k].id != r.id {
 			continue
 		}
@@ -185,16 +185,17 @@ func (p *Plugin) syncBodies() {
 	sp.mergeBodies()
 }
 
-// load reads a body from its components.
-func (p *Plugin) load(e world.Entity, b *body) {
-	c, g, rb := p.cols.Get(e), p.globals.Get(e), p.rigid.Get(e)
-	fromCollider(&b.sh, c, g.Position, g.Rotation, g.Scale)
-	b.sh.id = b.id
+// load reads a body from its components, and the collider and transform
+// the collider pass saw.
+func (p *Plugin) load(r charRef, b *body) {
+	e, m := r.e, &p.sp.colliders[r.at]
+	c, g, rb := &m.c, &m.g, p.rigid.Get(e)
+	b.sh = m.sh
 	b.def = *rb
 	b.def.LinearVelocity, b.def.AngularVelocity, b.def.Sleeping = vec3{}, vec3{}, false
 	b.pos, b.rot, b.off = g.Position, normQuat(g.Rotation), mul(c.Center, g.Scale)
 	b.com = add(b.pos, rotate(b.rot, b.off))
-	b.invMass, b.inertia = massOf(&b.sh, rb.Mass)
+	b.invMass, b.inertia = m.massOf(rb.Mass)
 	b.invInertia = inverse(b.inertia)
 	for axis := range 3 {
 		if rb.LockRotation>>axis&1 == 1 {
