@@ -29,12 +29,17 @@
 // surface near a query), groundtouch.go, groundsweep.go and groundbody.go.
 // Grounds are in none of the lists above.
 //
-// Repeated local queries over large dynamic lists use a spatial hash.
-// Small scenes and long casts use a linear scan.
+// Repeated local queries over large dynamic lists use a spatial hash, and
+// so do triggers. Small scenes and long casts use a linear scan.
+//
+// A collider whose entity and components are what the last step saw keeps
+// the shape that step built (seen.go); statics that all kept theirs keep
+// the BVH without being compared.
 package physics
 
 import (
 	"cmp"
+	"encoding/binary"
 	"slices"
 	"uuid"
 
@@ -61,6 +66,7 @@ type Plugin struct {
 	// before it returns.
 	chars         []charRef
 	refs          []charRef                                                 // this step's rigid bodies, parallel to space.d.bodies
+	bodies        int                                                       // rigid bodies the collider pass saw
 	hinged        []charRef                                                 // this step's joints, parallel to space.d.joints
 	nested        []int32                                                   // writeBodies scratch
 	store         world.Store                                               //god3:borrowed
@@ -74,6 +80,7 @@ type Plugin struct {
 	visitCollider func(world.Entity) bool
 	visitChar     func(world.Entity) bool
 	visitBody     func(world.Entity) bool
+	countBody     func(world.Entity) bool
 	visitJoint    func(world.Entity) bool
 
 	// Mesh colliders' meshes, shared by every world; reg is nil without an
@@ -95,6 +102,7 @@ type triMesh struct {
 type charRef struct {
 	id uuid.UUID
 	e  world.Entity
+	at int32 // a rigid body's collider in space.colliders
 }
 
 // New returns the plugin.
@@ -109,6 +117,7 @@ func New() *Plugin {
 	p.visitCollider = p.collider
 	p.visitChar = p.character
 	p.visitBody = p.bodyWithoutShape
+	p.countBody = func(world.Entity) bool { p.bodies--; return true }
 	p.visitJoint = p.jointed
 	return p
 }
@@ -207,13 +216,12 @@ func (sp *space) hash(h *core.StateHasher) {
 
 func byID(a, b shape) int { return compareUUID(a.id, b.id) }
 
+// compareUUID orders IDs by their bytes, eight at a time.
 func compareUUID(a, b uuid.UUID) int {
-	for i := range a {
-		if c := cmp.Compare(a[i], b[i]); c != 0 {
-			return c
-		}
+	if c := cmp.Compare(binary.BigEndian.Uint64(a[:8]), binary.BigEndian.Uint64(b[:8])); c != 0 {
+		return c
 	}
-	return 0
+	return cmp.Compare(binary.BigEndian.Uint64(a[8:]), binary.BigEndian.Uint64(b[8:]))
 }
 
 // step is the FixedUpdate system: sync colliders, move characters, simulate
@@ -245,12 +253,22 @@ func (p *Plugin) step(ctx *core.SystemCtx, w *core.World, s world.Store) {
 	sp.prior, sp.kin = sp.kin, sp.prior[:0]
 	sp.crushed = sp.crushed[:0]
 	sp.scan, sp.dyn, sp.trig, sp.loading = sp.scan[:0], sp.dyn[:0], sp.trig[:0], 0
-	p.refs = p.refs[:0]
+	p.refs, p.bodies = p.refs[:0], 0
 	sp.d.refused, sp.d.refusedWas = sp.d.refusedWas[:0], sp.d.refused
+	sp.pass++
+	sp.visited, sp.scanSame = 0, 0
 	s.Each(p.withColliders, p.visitCollider)
-	s.Each(p.withBodies, p.visitBody)
+	// Look for rigid bodies without a collider only if there are more
+	// bodies than the collider pass saw.
+	if s.Each(p.withBodies, p.countBody); p.bodies != 0 {
+		s.Each(p.withBodies, p.visitBody)
+	}
 	slices.SortStableFunc(sp.trig, byID) // keep mesh triangle order
-	if sp.syncStaticKeys() {
+	// When every static is the one at its place in the last step's scan,
+	// the keys still match it.
+	same := sp.scanSame == len(sp.scan) && sp.scanWas == len(sp.scan)
+	sp.scanWas = len(sp.scan)
+	if !same && sp.syncStaticKeys() {
 		p.statics(sp)
 	}
 	frozen := sp.loading > 0
@@ -258,7 +276,7 @@ func (p *Plugin) step(ctx *core.SystemCtx, w *core.World, s world.Store) {
 	// Characters, in stable-ID order; each is an obstacle to the others.
 	p.chars = p.chars[:0]
 	s.Each(p.withChars, p.visitChar)
-	slices.SortFunc(p.chars, func(a, b charRef) int { return compareUUID(a.id, b.id) })
+	sp.charOrder.sort(p.chars)
 	var bodies world.View[physics.CharacterBody, *physics.CharacterBody]
 	if len(p.refs) > 0 || len(p.chars) > 0 {
 		p.locals = world.Write[world.Transform](ctx, s)
@@ -346,26 +364,38 @@ func (p *Plugin) step(ctx *core.SystemCtx, w *core.World, s world.Store) {
 
 func (p *Plugin) collider(e world.Entity) bool {
 	c, g := p.cols.Get(e), p.globals.Get(e)
-	var sh shape
-	fromCollider(&sh, c, g.Position, g.Rotation, g.Scale)
-	sh.id = p.store.ID(e)
+	m, last := p.sp.seen(e, p.store.ID(e), c, g)
 	if b := p.rigid.Get(e); b != nil {
-		why := p.refusal(e, c, b, &sh)
+		p.bodies++
+		why := p.refusal(e, m, b)
 		if why == "" {
-			p.refs = append(p.refs, charRef{id: sh.id, e: e})
+			p.refs = append(p.refs, charRef{id: m.id, e: e, at: int32(p.sp.visited - 1)})
+			m.scanAt = -1
 			return true
 		}
-		p.sp.d.refuse(sh.id, why)
+		p.sp.d.refuse(m.id, why)
 	}
+	sh := m.sh
 	if c.Motion == physics.MotionKinematic {
-		sh.turn = normQuat(g.Rotation)
+		sh.turn = m.turn
 	}
-	p.add(c, &sh)
+	at := len(p.sp.scan)
+	p.add(c, &sh, m)
+	if len(p.sp.scan) == at {
+		m.scanAt = -1
+		return true
+	}
+	if last && m.scanAt == int32(at) && m.scanRev == sh.rev {
+		p.sp.scanSame++
+	}
+	m.scanAt, m.scanRev = int32(at), sh.rev
 	return true
 }
 
-// add files the shape sh of collider c in the step's lists.
-func (p *Plugin) add(c *physics.Collider, sh *shape) {
+// add files the shape sh of collider c in the step's lists. With m, the
+// collider as seen.go keeps it, a moving or trigger mesh reuses its
+// triangles.
+func (p *Plugin) add(c *physics.Collider, sh *shape, m *seenCollider) {
 	if !finite3(sh.lo) || !finite3(sh.hi) || (sh.isMesh && !finite3(sh.half)) {
 		return // a non-finite collider is ignored (§15)
 	}
@@ -382,8 +412,12 @@ func (p *Plugin) add(c *physics.Collider, sh *shape) {
 			p.sp.loading++
 		}
 		switch {
+		case c.Trigger && m != nil:
+			p.sp.trig = p.seenTriangles(p.sp.trig, m, sh)
 		case c.Trigger:
 			p.sp.trig = p.triangles(p.sp.trig, sh)
+		case c.Motion == physics.MotionKinematic && m != nil:
+			p.sp.dyn = p.seenTriangles(p.sp.dyn, m, sh)
 		case c.Motion == physics.MotionKinematic:
 			p.sp.dyn = p.triangles(p.sp.dyn, sh)
 		default:
@@ -421,8 +455,21 @@ func (sp *space) triggers() {
 		}
 		run := sp.trig[ti:tj]
 		ti = tj
-		for ci := range sp.dyn {
-			c := &sp.dyn[ci]
+		// The dynamic shapes near the trigger, in the order of a scan.
+		near := false
+		if len(sp.dyn) >= dynamicThreshold {
+			sp.cand = sp.cand[:0]
+			near = sp.indexedCandidates(lo, hi, 0)
+		}
+		n := len(sp.dyn)
+		if near {
+			n = len(sp.cand)
+		}
+		for k := range n {
+			c := &sp.dyn[k]
+			if near {
+				c = &sp.dyn[sp.cand[k]]
+			}
 			if tr.id == c.id || tr.mask&c.layer == 0 || !overlaps(lo, hi, c.lo, c.hi) {
 				continue
 			}

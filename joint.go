@@ -63,15 +63,20 @@ func (p *Plugin) syncJoints() {
 	d.loose, d.looseWas = d.looseWas[:0], d.loose
 	p.hinged = p.hinged[:0]
 	p.store.Each(p.withJoints, p.visitJoint)
-	slices.SortFunc(p.hinged, func(a, b charRef) int { return compareUUID(a.id, b.id) })
+	p.sp.jointOrder.sort(p.hinged)
+	others := p.sp.others
+	if len(others) < len(p.hinged) {
+		others = append(others, make([]jointOther, len(p.hinged)-len(others))...)
+		p.sp.others = others
+	}
 	n := 0
-	for _, r := range p.hinged {
+	for k, r := range p.hinged {
 		def := *p.joints.Get(r.e)
 		if def.Broken {
 			continue
 		}
 		d.next = append(d.next, joint{id: r.id, def: def})
-		if why := p.hang(r.e, &d.next[n]); why != "" {
+		if why := p.hang(r.e, &d.next[n], &others[k]); why != "" {
 			d.next = d.next[:n]
 			d.loose = append(d.loose, physics.RefusedJoint{Joint: r.id, Other: def.Other, Reason: why})
 			continue
@@ -88,24 +93,29 @@ func (p *Plugin) syncJoints() {
 	}
 }
 
-// hang finds the ends of joint j of entity e. It returns why the joint
-// cannot be solved, or "".
-func (p *Plugin) hang(e world.Entity, j *joint) string {
+// hang finds the ends of joint j of entity e, with the other end as the
+// last step found it in o. It returns why the joint cannot be solved, or "".
+func (p *Plugin) hang(e world.Entity, j *joint, o *jointOther) string {
 	if why := misfit(&j.def); why != "" {
 		return why
 	}
 	a, b := &j.ends[0], &j.ends[1]
 	a.id, b.id = j.id, j.def.Other
-	if why := p.end(e, j.def.Anchor, a); why != "" {
+	if why := p.end(e, j.id, j.def.Anchor, a); why != "" {
 		return why
 	}
 	b.i, b.arm, b.rot = -1, j.def.OtherAnchor, quat{W: 1}
 	if b.id != (uuid.UUID{}) {
-		o, ok := p.store.Lookup(b.id)
-		if !ok {
-			return "other does not exist"
+		// The entity the last step found, while it is still the one.
+		if o.joint != j.id || o.other != b.id || p.store.ID(o.e) != b.id {
+			e, ok := p.store.Lookup(b.id)
+			if !ok {
+				*o = jointOther{}
+				return "other does not exist"
+			}
+			*o = jointOther{joint: j.id, other: b.id, e: e}
 		}
-		if why := p.end(o, j.def.OtherAnchor, b); why != "" {
+		if why := p.end(o.e, b.id, j.def.OtherAnchor, b); why != "" {
 			return "other: " + why
 		}
 	}
@@ -124,8 +134,8 @@ func (d *dynamics) far(e *jointEnd) bool {
 	return e.i >= 0 && !(length(add(sub(e.at, d.bodies[e.i].pos), e.arm)) <= maxReach)
 }
 
-// end reads the side of a joint on entity e.
-func (p *Plugin) end(e world.Entity, anchor vec3, out *jointEnd) string {
+// end reads the side of a joint on entity e, with ID id.
+func (p *Plugin) end(e world.Entity, id uuid.UUID, anchor vec3, out *jointEnd) string {
 	g := p.globals.Get(e)
 	if g == nil {
 		return "no world.transform"
@@ -138,7 +148,10 @@ func (p *Plugin) end(e world.Entity, anchor vec3, out *jointEnd) string {
 	out.i = -1
 	for range maxDepth {
 		if p.rigid.Get(e) != nil {
-			if out.i = p.sp.d.index(p.store.ID(e)); out.i >= 0 {
+			if id == (uuid.UUID{}) {
+				id = p.store.ID(e)
+			}
+			if out.i = p.sp.d.index(id); out.i >= 0 {
 				out.body = p.sp.d.bodies[out.i].id
 				break
 			}
@@ -147,7 +160,7 @@ func (p *Plugin) end(e world.Entity, anchor vec3, out *jointEnd) string {
 		if !ok || up.IsZero() {
 			break
 		}
-		e = up
+		e, id = up, uuid.UUID{}
 	}
 	return ""
 }

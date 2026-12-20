@@ -33,6 +33,17 @@ type space struct {
 	trig       []shape // trigger colliders, sorted by stable ID
 	rebuilt    uint64  // how many times the BVH was built (for tests)
 
+	// The last steps' colliders in storage order (seen.go): pass counts
+	// the steps, visited the colliders of this one. scanSame counts the
+	// statics in scan at the place they had in the last step's scan, of
+	// scanWas.
+	colliders                        []seenCollider
+	visited                          int
+	pass                             uint64
+	scanSame, scanWas                int
+	bodyOrder, charOrder, jointOrder refOrder
+	others                           []jointOther // by joint, in stable-ID order
+
 	cand []int32       // query scratch: statics, then len(statics)+dynamic index, then triggers (query)
 	hits []physics.Hit // RayCastAll scratch
 
