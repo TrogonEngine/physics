@@ -4,10 +4,10 @@
 // static colliders in a BVH, kinematic colliders, characters and rigid
 // bodies in a dynamic list, a capsule character controller with sliding,
 // step-up, slope limits and floor snapping, rigid-body dynamics with
-// friction, restitution, stacking and sleeping, ray, sphere and capsule
-// casts, all-hits ray casts, sphere, capsule and box overlaps, layer and
-// mask filters, and trigger and contact enter, stay and exit events. See
-// contracts/physics.
+// friction, restitution, stacking, sleeping, impulses, forces and torques,
+// ray, sphere, capsule and box casts (boxcast.go), all-hits ray casts,
+// sphere, capsule and box overlaps, layer and mask filters, and trigger and
+// contact enter, stay and exit events. See contracts/physics.
 //
 // Everything here is simulation code (//god3:sim): float products are
 // rounded before sums, nothing iterates a map, and every order that can
@@ -340,6 +340,8 @@ func (p *Plugin) step(ctx *core.SystemCtx, w *core.World, s world.Store) {
 		}
 		p.writeBodies()
 		p.writeJoints()
+	} else {
+		sp.d.dropForces()
 	}
 	sp.triggers()
 }

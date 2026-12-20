@@ -36,6 +36,8 @@ type space struct {
 	cand []int32       // query scratch: statics, then len(statics)+dynamic index, then triggers (query)
 	hits []physics.Hit // RayCastAll scratch
 
+	boxing boxScratch // BoxCast scratch
+
 	pairs, prev []pair
 	events      []physics.TriggerEvent
 

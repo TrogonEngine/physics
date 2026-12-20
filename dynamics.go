@@ -45,7 +45,8 @@ type dynamics struct {
 	breaks              []physics.JointBreak
 
 	// Scratch.
-	settled  bool // nothing moved this step
+	settled  bool     // nothing moved this step
+	pushed   []wrench // per body, the forces of the step; empty if none
 	stir     []span
 	merged   []shape
 	slots    []slot // the bodies, the obstacles, then what never moves
@@ -72,12 +73,27 @@ type span struct{ lo, hi vec3 }
 
 func boundsOf(s *shape) span { return span{s.lo, s.hi} }
 
-// request is an impulse or a wake call waiting for the next step.
+// request is an impulse, a force, a torque or a wake call waiting for the
+// next step.
 type request struct {
 	body           uuid.UUID
-	impulse, point vec3
-	wakeOnly       bool
+	impulse, point vec3 // a force's or a torque's value is in impulse
+	kind           requestKind
 }
+
+type requestKind uint8
+
+const (
+	impulseRequest requestKind = iota
+	wakeRequest
+	forceRequest   // at the centre of mass
+	forceAtRequest // at point
+	torqueRequest
+)
+
+// wrench is the force and the torque, about the centre of mass, on a body
+// during one step.
+type wrench struct{ force, torque vec3 }
 
 // touching is a pair in contact, and what its event says.
 type touching struct {
@@ -145,6 +161,9 @@ func (d *dynamics) hash(h *core.StateHasher) {
 		h.UUID(d.pending[i].body)
 		vec(d.pending[i].impulse)
 		vec(d.pending[i].point)
+		if k := d.pending[i].kind; k >= forceRequest {
+			h.Uint64(uint64(k))
+		}
 	}
 	if len(d.joints) == 0 {
 		return
@@ -197,9 +216,80 @@ func (sp *space) ApplyImpulse(body uuid.UUID, impulse, point mgl32.Vec3) error {
 	return nil
 }
 
+// ApplyForce implements [physics.Space].
+func (sp *space) ApplyForce(body uuid.UUID, force mgl32.Vec3) error {
+	if !finite3(force) {
+		return core.Codef(core.CodeInvalid, "physics: force %v on %s is not finite", force, body)
+	}
+	sp.d.pending = append(sp.d.pending, request{body: body, impulse: force, kind: forceRequest})
+	return nil
+}
+
+// ApplyForceAt implements [physics.Space].
+func (sp *space) ApplyForceAt(body uuid.UUID, force, point mgl32.Vec3) error {
+	if !finite3(force) || !finite3(point) {
+		return core.Codef(core.CodeInvalid, "physics: force %v at %v on %s is not finite", force, point, body)
+	}
+	sp.d.pending = append(sp.d.pending, request{body: body, impulse: force, point: point, kind: forceAtRequest})
+	return nil
+}
+
+// ApplyTorque implements [physics.Space].
+func (sp *space) ApplyTorque(body uuid.UUID, torque mgl32.Vec3) error {
+	if !finite3(torque) {
+		return core.Codef(core.CodeInvalid, "physics: torque %v on %s is not finite", torque, body)
+	}
+	sp.d.pending = append(sp.d.pending, request{body: body, impulse: torque, kind: torqueRequest})
+	return nil
+}
+
 // Wake implements [physics.Space].
 func (sp *space) Wake(body uuid.UUID) {
-	sp.d.pending = append(sp.d.pending, request{body: body, wakeOnly: true})
+	sp.d.pending = append(sp.d.pending, request{body: body, kind: wakeRequest})
+}
+
+// dropForces forgets the forces and torques waiting for a step that does
+// not simulate: they were for that step alone. Impulses and wake calls
+// wait.
+func (d *dynamics) dropForces() {
+	d.pending = slices.DeleteFunc(d.pending, func(r request) bool { return r.kind >= forceRequest })
+}
+
+// take applies the requests of gameplay to the bodies: impulses at once,
+// forces and torques into d.pushed, for the substeps.
+func (d *dynamics) take() {
+	d.pushed = d.pushed[:0]
+	for _, r := range d.pending {
+		i := d.index(r.body)
+		if i < 0 {
+			continue
+		}
+		b := &d.bodies[i]
+		b.asleep = false
+		if b.fixed {
+			continue
+		}
+		switch r.kind {
+		case impulseRequest:
+			b.impulse(r.impulse, sub(r.point, b.com))
+		case forceRequest, forceAtRequest, torqueRequest:
+			if len(d.pushed) == 0 {
+				d.pushed = slices.Grow(d.pushed, len(d.bodies))[:len(d.bodies)]
+				clear(d.pushed)
+			}
+			w := &d.pushed[i]
+			switch r.kind {
+			case torqueRequest:
+				w.torque = add(w.torque, r.impulse)
+			case forceAtRequest:
+				w.torque = add(w.torque, cross(sub(r.point, b.com), r.impulse))
+				fallthrough
+			default:
+				w.force = add(w.force, r.impulse)
+			}
+		}
+	}
+	d.pending = d.pending[:0]
 }
 
 // simulate advances the rigid bodies by dt, after the characters moved.
@@ -207,15 +297,7 @@ func (sp *space) simulate(dt float32) {
 	d := &sp.d
 	d.settled = true
 	d.contacts, d.breaks = d.contacts[:0], d.breaks[:0]
-	for _, r := range d.pending {
-		if b := d.find(r.body); b != nil {
-			b.asleep = false
-			if !r.wakeOnly && !b.fixed {
-				b.impulse(r.impulse, sub(r.point, b.com))
-			}
-		}
-	}
-	d.pending = d.pending[:0]
+	d.take()
 	if len(d.bodies) == 0 {
 		d.cache, d.obst, d.joints = d.cache[:0], d.obst[:0], d.joints[:0]
 		d.events()
@@ -370,6 +452,9 @@ func (d *dynamics) broad(dt float32, woken bool) {
 	for i := range d.bodies {
 		b := &d.bodies[i]
 		speed := length(b.v) + float32(length(d.gravity)*abs(b.def.GravityScale)*dt)
+		if len(d.pushed) > 0 {
+			speed += float32(length(d.pushed[i].force) * b.invMass * dt)
+		}
 		span := float32(meetingSpan)
 		if b.joined {
 			span = jointSpan
@@ -808,6 +893,9 @@ func (d *dynamics) rest(sp *space, dt float32) {
 		b.still += dt
 		if !b.def.CanSleep || b.fixed || length(b.v)+float32(length(b.w)*b.large) > sleepSpeed {
 			b.still = 0
+		}
+		if len(d.pushed) > 0 && d.pushed[i] != (wrench{}) {
+			b.still = 0 // what gameplay pushes is not at rest
 		}
 		if s := &d.slots[i]; b.joined && length(s.dp)+float32(2*length(s.dq.V)*b.large) > float32(sleepSpeed*dt) {
 			b.still = 0 // a joint that was apart pulls it without leaving a speed
