@@ -208,6 +208,10 @@ func (p *Plugin) Build(app *core.App) error {
 			Reads:     core.Types(core.T[physics.Collider](), core.T[world.Parent]()),
 			Writes:    core.Types(core.T[physics.CharacterBody](), core.T[physics.RigidBody](), core.T[physics.Joint](), core.T[world.Transform](), core.T[world.GlobalTransform]()),
 			WritesRes: core.Types(core.T[assets.Registry]()),
+			// It moves everything in the world's Space, which no system
+			// declares: one that queries the Space at the same time would
+			// read it torn, and its queries share the Space's scratch.
+			Alone: true,
 		},
 		Run: p.step,
 	})
