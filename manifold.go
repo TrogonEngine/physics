@@ -131,21 +131,58 @@ type trail struct {
 
 // collide adds the contacts of a with each shape of an entity.
 func (s *patches) collide(a *shape, run trail, margin float32) {
-	for k, i := range run.idx {
-		switch b := &run.shapes[i]; {
-		case !b.tri:
-			s.pair(a, b, margin)
-		case a.box:
-			s.boxTriangle(a, run, k, margin)
-		default:
-			s.roundTriangle(a, run, k, margin)
+	if a.parts != nil {
+		pad := vec3{margin, margin, margin}
+		for i := range a.parts.parts {
+			p := a.partOf(i)
+			lo, hi := sub(p.lo, pad), add(p.hi, pad)
+			for k, j := range run.idx {
+				if b := &run.shapes[j]; overlaps(lo, hi, b.lo, b.hi) {
+					s.one(&p, run, k, margin)
+				}
+			}
 		}
+		return
+	}
+	for k := range run.idx {
+		s.one(a, run, k, margin)
+	}
+}
+
+// one adds the contacts of a, no compound, with the k-th shape of run.
+func (s *patches) one(a *shape, run trail, k int, margin float32) {
+	switch b := &run.shapes[run.idx[k]]; {
+	case !b.tri:
+		s.pair(a, b, margin)
+	case a.cvx != nil:
+		s.hullTriangle(a, run, k, margin)
+	case a.box:
+		s.boxTriangle(a, run, k, margin)
+	default:
+		s.roundTriangle(a, run, k, margin)
 	}
 }
 
 // pair adds the contacts of two shapes, neither a triangle.
 func (s *patches) pair(a, b *shape, margin float32) {
+	if a.parts != nil || b.parts != nil {
+		s.parts(a, b, margin)
+		return
+	}
+	s.pairOne(a, b, margin)
+}
+
+// pairOne is pair where neither shape is a compound.
+func (s *patches) pairOne(a, b *shape, margin float32) {
 	switch {
+	case a.round() && b.cvx != nil:
+		s.roundHull(a, b, margin)
+	case a.cvx != nil && b.round():
+		s.flip = !s.flip
+		s.roundHull(b, a, margin)
+		s.flip = !s.flip
+	case a.cvx != nil || b.cvx != nil:
+		s.solids(a, b, margin)
 	case !a.box && !b.box:
 		s.roundRound(a, b, margin)
 	case !a.box:
@@ -321,7 +358,7 @@ func (h *hull) reach(u vec3) float32 {
 // polygon is a convex polygon, anticlockwise about its normal.
 type polygon struct {
 	n     vec3
-	v     [10]vec3
+	v     [2 * maxHullPoints]vec3
 	count int
 }
 
@@ -372,7 +409,7 @@ func (f *polygon) side(i int) (vec3, vec3) {
 
 // clip cuts off what is beyond the plane through at with normal n.
 func (f *polygon) clip(n, at vec3) {
-	var out [10]vec3
+	var out [2 * maxHullPoints]vec3
 	k := 0
 	for i := range f.count {
 		a, b := f.v[i], f.v[(i+1)%f.count]

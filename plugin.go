@@ -20,6 +20,17 @@
 // A mesh trigger's triangles join the trigger list, rebuilt every step: it
 // reports what crosses them, not what is inside the mesh.
 //
+// A mesh can also be a solid that moves: a hull collider is the convex hull
+// of the mesh's corners (convex.go: quickhull, near corners welded, at most
+// 32 corners kept), and a compound collider is up to 16 hulls of it
+// (compound.go: one per group of triangles that share corners, split
+// where that saves much volume, merged when there are too many). Both are
+// built once per mesh revision and scale and shared, and either can be a
+// rigid body, with mass from the hulls' volumes. Hulls touch every shape
+// by separating axes over faces and edges (hull.go). The parts of a
+// compound are only an outline: a hollow fills, and parts that overlap
+// count their shared volume twice.
+//
 // Rigid bodies are in body.go (what a body is, from its components and
 // back), manifold.go (where two shapes touch), solver.go (the contact
 // solver) and dynamics.go (the step that ties them together). Joints are in
@@ -97,7 +108,20 @@ type triMesh struct {
 	failed bool   // the request failed: never loads
 	pos    []vec3
 	idx    []uint32
+	solids []meshSolid // hulls and compounds built from it, at this rev
 }
+
+// meshSolid is a hull or compound of a mesh at a scale; neither if the
+// mesh makes none.
+type meshSolid struct {
+	scale vec3
+	kind  uint8
+	cvx   *convex
+	parts *compound
+}
+
+// maxSolids is how many scales of a mesh keep their hull or compound.
+const maxSolids = 8
 
 type charRef struct {
 	id uuid.UUID
@@ -184,10 +208,6 @@ func (p *Plugin) Build(app *core.App) error {
 			Reads:     core.Types(core.T[physics.Collider](), core.T[world.Parent]()),
 			Writes:    core.Types(core.T[physics.CharacterBody](), core.T[physics.RigidBody](), core.T[physics.Joint](), core.T[world.Transform](), core.T[world.GlobalTransform]()),
 			WritesRes: core.Types(core.T[assets.Registry]()),
-			// It moves everything in the world's Space, which no system
-			// declares: one that queries the Space at the same time would
-			// read it torn, and its queries share the Space's scratch.
-			Alone: true,
 		},
 		Run: p.step,
 	})
@@ -371,6 +391,11 @@ func (p *Plugin) step(ctx *core.SystemCtx, w *core.World, s world.Store) {
 func (p *Plugin) collider(e world.Entity) bool {
 	c, g := p.cols.Get(e), p.globals.Get(e)
 	m, last := p.sp.seen(e, p.store.ID(e), c, g)
+	if m.base.fromMesh != 0 && p.solidify(m) {
+		p.sp.loading++ // the world waits for it
+		m.scanAt = -1
+		return true
+	}
 	if b := p.rigid.Get(e); b != nil {
 		p.bodies++
 		why := p.refusal(e, m, b)
@@ -402,8 +427,8 @@ func (p *Plugin) collider(e world.Entity) bool {
 // collider as seen.go keeps it, a moving or trigger mesh reuses its
 // triangles.
 func (p *Plugin) add(c *physics.Collider, sh *shape, m *seenCollider) {
-	if !finite3(sh.lo) || !finite3(sh.hi) || (sh.isMesh && !finite3(sh.half)) {
-		return // a non-finite collider is ignored (§15)
+	if !finite3(sh.lo) || !finite3(sh.hi) || (sh.isMesh && !finite3(sh.half)) || sh.unbuilt() {
+		return // a non-finite collider is ignored (§15), and so is a missing mesh
 	}
 	if !c.Trigger && c.Motion == physics.MotionKinematic {
 		p.sp.kin = append(p.sp.kin, *sh)
@@ -615,6 +640,102 @@ func (p *Plugin) loadMesh(m *triMesh, rev uint32) {
 		m.idx = append(m.idx, a.Index(i)) // statics skips a triangle with one out of range
 	}
 	m.rev = rev
+	m.solids = m.solids[:0]
+}
+
+// solidify builds the hull or compound of collider m from its mesh, unless
+// it has it at the mesh's revision, and reports whether the mesh is still
+// loading. A mesh that is missing, did not load or makes no solid leaves
+// the shape unbuilt.
+func (p *Plugin) solidify(m *seenCollider) bool {
+	b := &m.base
+	if b.mesh == (uuid.UUID{}) || p.reg == nil || !finite3(b.half) {
+		m.sh = *b
+		return false
+	}
+	rev, loading := p.meshRev(b.mesh)
+	if loading {
+		return true
+	}
+	if m.solidOK && m.solidRev == rev {
+		return false
+	}
+	m.sh = *b
+	m.sh.rev = rev
+	p.build(&m.sh)
+	m.solidRev, m.solidOK, m.massOK = rev, true, false
+	return false
+}
+
+// build gives sh, a hull or compound of a mesh at its revision, its
+// shape, from the mesh's cache or new.
+func (p *Plugin) build(sh *shape) {
+	m := p.meshes[sh.mesh]
+	if m == nil || sh.rev == 0 || m.rev != sh.rev {
+		return
+	}
+	at := -1
+	for i := range m.solids {
+		if e := &m.solids[i]; e.kind == sh.fromMesh && same3(e.scale, sh.half) {
+			at = i
+		}
+	}
+	if at < 0 {
+		e := meshSolid{scale: sh.half, kind: sh.fromMesh}
+		e.cvx, e.parts = m.solid(sh.half, sh.fromMesh)
+		if len(m.solids) == maxSolids {
+			m.solids = slices.Delete(m.solids, 0, 1)
+		}
+		m.solids = append(m.solids, e)
+		at = len(m.solids) - 1
+	}
+	e := &m.solids[at]
+	var shift vec3
+	switch {
+	case e.cvx != nil:
+		sh.cvx, shift = e.cvx, e.cvx.mass.shift
+	case e.parts != nil:
+		sh.parts, shift = e.parts, e.parts.mass.shift
+	default:
+		return
+	}
+	sh.center = add(sh.center, rotate(sh.rot, shift))
+	sh.bounds()
+}
+
+// solid builds the mesh's hull, or its compound of hulls, scaled per axis.
+func (m *triMesh) solid(scl vec3, kind uint8) (*convex, *compound) {
+	pos := make([]vec3, len(m.pos))
+	for i, v := range m.pos {
+		pos[i] = mul(v, scl)
+	}
+	if kind == meshHull {
+		var pts []vec3
+		n := uint32(len(pos))
+		for t := 0; t+2 < len(m.idx); t += 3 {
+			if m.idx[t] < n && m.idx[t+1] < n && m.idx[t+2] < n {
+				pts = append(pts, pos[m.idx[t]], pos[m.idx[t+1]], pos[m.idx[t+2]])
+			}
+		}
+		c, err := convexOf(pts)
+		if err != nil {
+			return nil, nil
+		}
+		return c, nil
+	}
+	hulls, err := piecesOf(pos, m.idx)
+	if err != nil {
+		return nil, nil
+	}
+	parts := make([]shape, len(hulls))
+	for i, h := range hulls {
+		parts[i] = shape{cvx: h, center: h.mass.shift, rot: quat{W: 1}}
+	}
+	c, err := compoundOf(parts)
+	if err != nil {
+		return nil, nil
+	}
+	return nil, c
 }
 
 func (p *Plugin) triangles(dst []shape, k *shape) []shape {
