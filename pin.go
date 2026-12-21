@@ -533,7 +533,7 @@ func (b *body) refresh(s *slot) {
 	if i[0] == i[1] && i[1] == i[2] {
 		return
 	}
-	u := axes(mulQuat(s.dq, b.rot))
+	u := axes(mulQuat(s.dq, b.frame()))
 	for r := range 3 {
 		s.inv[r] = madd(madd(scale(u[0], float32(i[0]*u[0][r])), u[1], float32(i[1]*u[1][r])), u[2], float32(i[2]*u[2][r]))
 	}

@@ -216,7 +216,7 @@ func TestMassOf(t *testing.T) {
 				sum[k] += float64(dot(x, x) - x[k]*x[k])
 			}
 		}
-		im, got := massOf(&s, m)
+		im, got, _ := massOf(&s, m, false)
 		if abs(im-1./m) > 1e-6 {
 			t.Errorf("%s: inverse mass %v", name, im)
 		}

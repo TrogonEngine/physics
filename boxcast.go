@@ -77,8 +77,16 @@ func (sp *space) BoxCast(center mgl32.Vec3, rot mgl32.Quat, halfExtents mgl32.Ve
 			switch s := sp.at(sp.cand[k]); {
 			case s.tri:
 				idx = append(idx, sp.cand[k]-off)
-			case s.box:
+			case s.box || s.cvx != nil:
 				c.meet(sp, &c.q, s, trail{}, nil, 0, 0, vec3{})
+			case s.parts != nil:
+				for j := range s.parts.parts {
+					if p := s.partOf(j); p.round() {
+						c.round(&p)
+					} else {
+						c.meet(sp, &c.q, &p, trail{}, nil, 0, 0, vec3{})
+					}
+				}
 			default:
 				c.round(s)
 			}
@@ -139,7 +147,7 @@ func (c *boxCast) round(s *shape) {
 }
 
 // meet casts the box q, which is where the cast is at the time from,
-// against o: a box, or the k-th triangle of run. The triangles of grounds
+// against o: a box, a hull, or the k-th triangle of run. The triangles of grounds
 // have their facets' normals in solids, those of a mesh none. base is
 // added to the point of a hit.
 func (c *boxCast) meet(sp *space, q, o *shape, run trail, solids []vec3, k int, from float32, base vec3) {
@@ -184,7 +192,7 @@ func (c *boxCast) meet(sp *space, q, o *shape, run trail, solids []vec3, k int, 
 	if o.tri {
 		ps.boxTriangle(&moved, run, k, margin)
 	} else {
-		ps.boxBox(&moved, o, margin)
+		ps.pair(&moved, o, margin)
 	}
 	best := -1
 	for i := range ps.count {
@@ -214,10 +222,14 @@ func (c *boxCast) meet(sp *space, q, o *shape, run trail, solids []vec3, k int, 
 	c.offer(from+t, n, add(base, nearestOn(o, scale(at, 1/float32(p.count)))), o.id)
 }
 
-// nearestOn returns the point of o, a box or a triangle, nearest to x.
+// nearestOn returns the point of o, a box, a hull or a triangle, nearest
+// to x.
 func nearestOn(o *shape, x vec3) vec3 {
 	if o.tri {
 		return closestOnTriangle(x, o.a, o.b, o.c)
+	}
+	if o.cvx != nil {
+		return segmentHull(x, x, 0, o).point
 	}
 	return add(o.center, rotate(o.rot, clampBox(unrotate(o.rot, sub(x, o.center)), o.half)))
 }
@@ -335,6 +347,32 @@ func (c *boxCast) enter(q, o *shape, limit float32) (float32, vec3, bool) {
 		for i := range 3 {
 			for j := range 3 {
 				if u, l := normalize(cross(h.ax[i], edges[j])); l >= minEdgeSine && !tri(u) {
+					return 0, n, false
+				}
+			}
+		}
+		return in, n, true
+	}
+	if o.cvx != nil {
+		var g solid
+		g.place(o, h.c, quat{W: 1})
+		along := func(u vec3) bool {
+			lo, hi := g.span(u)
+			return span(u, lo, hi)
+		}
+		for i := range 3 {
+			if !along(h.ax[i]) {
+				return 0, n, false
+			}
+		}
+		for i := range g.faceCount() {
+			if !along(g.n[i]) {
+				return 0, n, false
+			}
+		}
+		for i := range 3 {
+			for _, e := range g.edges() {
+				if u, l := normalize(cross(h.ax[i], sub(g.v[e.b], g.v[e.a]))); l >= float32(minEdgeSine*length(sub(g.v[e.b], g.v[e.a]))) && !along(u) {
 					return 0, n, false
 				}
 			}

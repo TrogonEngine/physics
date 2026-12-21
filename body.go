@@ -24,7 +24,9 @@ type body struct {
 	v, w     vec3 // world space
 
 	invMass             float32
-	inertia, invInertia vec3    // principal, in the body's frame; the inverse is 0 on a locked axis
+	inertia, invInertia vec3    // principal, in the body's frame turned by axes; the inverse is 0 on a locked axis
+	axes                quat    // where a hull's principal axes are in the body's frame
+	skew                bool    // axes is not the identity
 	small, large        float32 // the shape's least half thickness and greatest radius
 	margin              float32 // how far around the shape contacts are looked for
 	still               float32 // seconds below the sleep speed
@@ -51,12 +53,14 @@ func (p *Plugin) refusal(e world.Entity, m *seenCollider, b *physics.RigidBody) 
 	case c.Trigger:
 		return "a trigger cannot be a rigid body"
 	case c.Shape == physics.ShapeMesh:
-		return "a mesh collider cannot be a rigid body: use a box, a sphere or a capsule"
+		return "a mesh collider cannot be a rigid body: use a hull or a compound of the mesh"
+	case sh.unbuilt():
+		return "the collider's mesh makes no solid: it is missing, did not load or is flat"
 	case p.locals.Get(e) == nil:
 		return "no world.transform"
 	case !finite3(sh.lo) || !finite3(sh.hi) || !finite3(m.g.Position):
 		return "the collider or the transform is not finite"
-	case sh.box && !(sh.half[0] > 0 && sh.half[1] > 0 && sh.half[2] > 0), !sh.box && !(sh.radius > 0):
+	case sh.box && !(sh.half[0] > 0 && sh.half[1] > 0 && sh.half[2] > 0), sh.round() && !(sh.radius > 0):
 		return "the shape has no volume"
 	case !(finite(b.Mass) && b.Mass > 0):
 		return "mass must be finite and above 0"
@@ -69,7 +73,7 @@ func (p *Plugin) refusal(e world.Entity, m *seenCollider, b *physics.RigidBody) 
 	case !finite(b.GravityScale):
 		return "gravity_scale must be finite"
 	}
-	if im, in := m.massOf(b.Mass); !finite(im) || !finite3(in) || !finite3(inverse(in)) || !(min(in[0], in[1], in[2]) > 0) {
+	if im, in, _ := m.massOf(b.Mass, b.LockRotation != 0); !finite(im) || !finite3(in) || !finite3(inverse(in)) || !(min(in[0], in[1], in[2]) > 0) {
 		return "the mass does not suit the shape's size"
 	}
 	return ""
@@ -94,11 +98,25 @@ func (d *dynamics) refuse(id uuid.UUID, why string) {
 func byRefused(a, b physics.Refused) int { return compareUUID(a.Body, b.Body) }
 
 // massOf returns the inverse mass and the principal moments of inertia of
-// a shape of uniform density.
-func massOf(sh *shape, m float32) (float32, vec3) {
-	if sh.box {
+// a shape of uniform density, and where its principal axes are. A hull or
+// compound whose rotation is locked keeps the moments about its own axes.
+func massOf(sh *shape, m float32, locked bool) (float32, vec3, quat) {
+	one := quat{W: 1}
+	var mp *massProps
+	switch {
+	case sh.cvx != nil:
+		mp = &sh.cvx.mass
+	case sh.parts != nil:
+		mp = &sh.parts.mass
+	case sh.box:
 		h := mul(sh.half, sh.half)
-		return 1 / m, scale(vec3{h[1] + h[2], h[0] + h[2], h[0] + h[1]}, m/3)
+		return 1 / m, scale(vec3{h[1] + h[2], h[0] + h[2], h[0] + h[1]}, m/3), one
+	}
+	if mp != nil {
+		if locked || !mp.skew {
+			return 1 / m, scale(mp.diagonal(), m), one
+		}
+		return 1 / m, scale(mp.moments, m), mp.axes
 	}
 	r, l := sh.radius, length(sub(sh.b, sh.a))
 	r2 := float32(r * r)
@@ -108,7 +126,7 @@ func massOf(sh *shape, m float32) (float32, vec3) {
 	axial := float32(mc*r2*0.5) + float32(ms*r2*0.4)
 	side := float32(mc*(float32(r2/4)+float32(l*l)/12)) +
 		float32(ms*(float32(r2*0.4)+float32(l*l*0.25)+float32(l*r*0.375)))
-	return 1 / m, vec3{side, axial, side}
+	return 1 / m, vec3{side, axial, side}, one
 }
 
 func inverse(a vec3) vec3 { return vec3{1 / a[0], 1 / a[1], 1 / a[2]} }
@@ -195,17 +213,27 @@ func (p *Plugin) load(r charRef, b *body) {
 	b.def.LinearVelocity, b.def.AngularVelocity, b.def.Sleeping = vec3{}, vec3{}, false
 	b.pos, b.rot, b.off = g.Position, normQuat(g.Rotation), mul(c.Center, g.Scale)
 	b.com = add(b.pos, rotate(b.rot, b.off))
-	b.invMass, b.inertia = m.massOf(rb.Mass)
+	b.invMass, b.inertia, b.axes = m.massOf(rb.Mass, rb.LockRotation != 0)
+	b.skew = b.axes != quat{W: 1}
 	b.invInertia = inverse(b.inertia)
 	for axis := range 3 {
 		if rb.LockRotation>>axis&1 == 1 {
 			b.invInertia[axis] = 0
 		}
 	}
-	if b.sh.box {
+	switch {
+	case b.sh.cvx != nil:
+		b.off = add(b.off, b.sh.cvx.mass.shift)
+		b.com = add(b.pos, rotate(b.rot, b.off))
+		b.small, b.large = b.sh.cvx.inner, b.sh.cvx.outer
+	case b.sh.parts != nil:
+		b.off = add(b.off, b.sh.parts.mass.shift)
+		b.com = add(b.pos, rotate(b.rot, b.off))
+		b.small, b.large = b.sh.parts.inner, b.sh.parts.outer
+	case b.sh.box:
 		h := b.sh.half
 		b.small, b.large = min(h[0], h[1], h[2]), length(h)
-	} else {
+	default:
 		b.small, b.large = b.sh.radius, b.sh.radius+float32(length(sub(b.sh.b, b.sh.a))/2)
 	}
 	b.setVelocity(rb.LinearVelocity, rb.AngularVelocity)
@@ -242,7 +270,16 @@ func (b *body) setVelocity(v, w vec3) {
 
 // turned returns the world inverse inertia applied to a.
 func (b *body) turned(a vec3) vec3 {
-	return rotate(b.rot, mul(b.invInertia, unrotate(b.rot, a)))
+	f := b.frame()
+	return rotate(f, mul(b.invInertia, unrotate(f, a)))
+}
+
+// frame is the rotation of the body's principal axes.
+func (b *body) frame() quat {
+	if !b.skew {
+		return b.rot
+	}
+	return mulQuat(b.rot, b.axes)
 }
 
 // impulse applies an impulse at an offset from the centre of mass.
