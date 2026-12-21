@@ -135,6 +135,9 @@ func (p *Plugin) Build(app *core.App) error {
 		Writes: core.Types(core.T[Ragdoll](), core.T[Link](), core.T[world.Transform](), core.T[world.GlobalTransform](),
 			core.T[physics.CharacterBody](), core.T[physics.RigidBody]()),
 		WritesRes: core.Types(core.T[*world.CommandBuffer]()),
+		// A blow pushes a body of the world's physics.Space, which no
+		// system declares.
+		Alone: true,
 	}})
 }
 
