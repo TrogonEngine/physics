@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.1.0-alpha.7 - 2026-12-21
+
+### Changed
+
+- Run physics.step and ragdoll.follow alone ([#30](https://github.com/TrogonEngine/physics/pull/30))
+
+[Full comparison](https://github.com/TrogonEngine/physics/compare/v0.1.0-alpha.6...v0.1.0-alpha.7)
+
 ## v0.1.0-alpha.6 - 2026-12-20
 
 ### Changed
