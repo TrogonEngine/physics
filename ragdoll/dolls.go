@@ -263,6 +263,13 @@ func (c *Dolls) Asleep(root uuid.UUID) bool {
 // the joints go from the pose it lay in to what the animation writes, in the
 // given time.
 //
+// In no more than a tick, 0 say, it hands the pose over instead: nothing
+// blends, and the joints stay as they lay until the animation moves them. In
+// the next tick, before [SystemPose], the state is Rising with Ticks 0 and
+// Length 1, and the [Link] of each joint holds in FromAt and FromTurn the
+// local pose that it lay in: for an animation that blends from there by
+// itself. After SystemPose it is Up.
+//
 // It fails with [ErrNoRoom] or [ErrNoGround] when it cannot stand there, and
 // then nothing changes.
 func (c *Dolls) Rise(root uuid.UUID, over time.Duration) (Lie, error) {

@@ -179,7 +179,11 @@ func (t *runner) pose(ctx *core.SystemCtx, w *core.World, s world.Store) {
 			continue // SystemFollow says why
 		}
 		if rd.State == Rising || rd.State == Falling && rd.Length > 0 {
-			t.blend(l, rd)
+			if rd.Length > 1 {
+				t.blend(l, rd)
+			} else {
+				t.handOver(l, rd)
+			}
 			continue
 		}
 		// What the animation writes meanwhile is kept for when it gets up.
@@ -230,6 +234,18 @@ func (t *runner) blend(l *live, rd *Ragdoll) {
 	}
 	if done {
 		rd.State, rd.Ticks, rd.Length = Up, 0, 0
+	}
+}
+
+// handOver ends a rise of no more than a tick without a blend: the joints
+// stay as the animation, or the fall, left them. It is the tick in which an
+// animation that blends by itself starts from the pose in the links.
+func (t *runner) handOver(l *live, rd *Ragdoll) {
+	for _, e := range l.joints {
+		t.links.Get(e).forget()
+	}
+	if rd.Ticks, rd.Length = 0, 0; rd.State == Rising {
+		rd.State = Up
 	}
 }
 

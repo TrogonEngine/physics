@@ -590,6 +590,93 @@ func TestGetUp(t *testing.T) {
 	}
 }
 
+// Rise in no time hands the pose over: for one tick the links say how it lay,
+// and then the joints are what the animation writes, also where that is just
+// how it lay, or how it lay where nothing writes.
+func TestGetUpHandsOver(t *testing.T) {
+	doll := humanoid(t)
+	for _, writes := range []bool{true, false} {
+		p := newPuppets(t, doll)
+		p.floor()
+		n := p.stand(vec3{}, ident())
+		p.animate = p.wave(n)
+		p.tick(5)
+		p.fall(n, ragdoll.Blow{Impulse: vec3{0, 0, -60}, Point: vec3{0, 1.35, 0}})
+		p.sleep(n)
+		if _, err := p.dolls.Rise(rootID(n), 0); err != nil {
+			t.Fatal(err)
+		}
+		p.tick(1)
+		if rd := p.state(n); rd.State != ragdoll.Rising || rd.Ticks != 0 || rd.Length != 1 {
+			t.Fatalf("handed over, state %d after %d of %d ticks", rd.State, rd.Ticks, rd.Length)
+		}
+		lay := make([]world.Transform, len(doll.Joints))
+		for i := range lay {
+			e := p.at(jointID(n, i))
+			lay[i] = *p.xf(e)
+			link := p.s.Get(e, ragdoll.LinkComponentID).(*ragdoll.Link)
+			if link.FromAt != lay[i].Position || link.FromTurn != lay[i].Rotation {
+				t.Fatalf("%s lies at %v, its link says %v", doll.Joints[i].Name, lay[i], link)
+			}
+		}
+		// The animation starts where it lay: what it writes is the pose in
+		// the links for some joints, and another for the rest.
+		p.animate = nil
+		if writes {
+			p.animate = func(_ world.Entity, joints []world.Entity) {
+				for i, e := range joints {
+					if i%2 == 1 {
+						p.xf(e).Position = lay[i].Position.Add(vec3{0, .01, 0})
+					}
+				}
+			}
+		}
+		p.tick(1)
+		if rd := p.state(n); rd.State != ragdoll.Up || rd.Length != 0 {
+			t.Fatalf("after the hand-over, state %d of %d ticks", rd.State, rd.Length)
+		}
+		for i := range lay {
+			e := p.at(jointID(n, i))
+			want := lay[i]
+			if writes && i%2 == 1 {
+				want.Position = want.Position.Add(vec3{0, .01, 0})
+			}
+			if got := *p.xf(e); got != want {
+				t.Errorf("%s is at %v, want %v", doll.Joints[i].Name, got, want)
+			}
+			if link := p.s.Get(e, ragdoll.LinkComponentID).(*ragdoll.Link); link.FromTurn != (quat{}) || link.ToTurn != (quat{}) {
+				t.Errorf("%s still remembers %v", doll.Joints[i].Name, link)
+			}
+		}
+	}
+}
+
+// A blow in the tick of the hand-over lets it fall again from where it lay.
+func TestFallWhileHandedOver(t *testing.T) {
+	doll := humanoid(t)
+	p := newPuppets(t, doll)
+	p.floor()
+	n := p.stand(vec3{}, ident())
+	p.tick(2)
+	p.fall(n, ragdoll.Blow{Impulse: vec3{0, 0, -60}, Point: vec3{0, 1.35, 0}})
+	p.sleep(n)
+	if _, err := p.dolls.Rise(rootID(n), 0); err != nil {
+		t.Fatal(err)
+	}
+	p.tick(1)
+	was := p.places(n)
+	p.fall(n, ragdoll.Blow{})
+	p.tick(1)
+	if rd := p.state(n); rd.State != ragdoll.Down {
+		t.Fatalf("state %d", rd.State)
+	}
+	for i, g := range p.places(n)[1:] { // joint 0 is the root's own
+		if d := g.Position.Sub(was[i+1].Position).Len(); d > .01 {
+			t.Errorf("%s jumps %v m as it falls again", doll.Joints[i+1].Name, d)
+		}
+	}
+}
+
 func TestGetUpNeedsRoom(t *testing.T) {
 	doll := humanoid(t)
 	lying := func(t *testing.T) (*puppets, vec3) {
