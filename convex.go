@@ -78,6 +78,7 @@ type convex struct {
 	lo, hi       vec3    // bounds
 	inner, outer float32 // the least distance to a face, the greatest to a corner
 	mass         massProps
+	solid        Compound // the same solid as a part, for registered compounds
 }
 
 type hullFace struct {
@@ -394,7 +395,12 @@ func convexOf(points []mgl32.Vec3) (*convex, error) {
 	if err != nil {
 		return nil, err
 	}
-	return assemble(pts, tris, size)
+	c, err := assemble(pts, tris, size)
+	if err != nil {
+		return nil, err
+	}
+	c.solid = c.asPart()
+	return c, nil
 }
 
 // assemble merges the coplanar triangles of a hull into faces, finds its

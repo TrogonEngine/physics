@@ -49,6 +49,9 @@ type space struct {
 
 	boxing boxScratch // BoxCast scratch
 
+	compounds       []compoundBinding // by stable collider ID
+	compoundChanged bool              // invalidate prior contact geometry
+
 	pairs, prev []pair
 	events      []physics.TriggerEvent
 
@@ -144,6 +147,28 @@ func sweptBounds(p, q vec3, r float32, dir vec3, maxDist float32) (lo, hi vec3) 
 
 // advance is a sweep against the shapes in sp.cand but pusher's.
 func (sp *space) advance(p, q vec3, r float32, dir vec3, maxDist float32, pusher uuid.UUID) sweepHit {
+	var exact sweepHit
+	if len(sp.compounds) > 0 {
+		keep := sp.cand[:0]
+		for _, i := range sp.cand {
+			s := sp.at(i)
+			if len(sp.parts(s)) == 0 {
+				keep = append(keep, i)
+				continue
+			}
+			if s.id == pusher {
+				continue
+			}
+			h := sp.castRound(s, p, q, r, dir, maxDist)
+			if h.hit && (!exact.hit || h.dist < exact.dist || h.dist == exact.dist && uuidLess(h.id, exact.id)) {
+				exact = h
+			}
+		}
+		sp.cand = keep
+		if exact.hit {
+			maxDist = exact.dist
+		}
+	}
 	t := float32(0)
 	for range 32 {
 		gap := maxDist - t
@@ -178,6 +203,9 @@ func (sp *space) advance(p, q vec3, r float32, dir vec3, maxDist float32, pusher
 			break
 		}
 	}
+	if exact.hit && t >= exact.dist-1e-6 {
+		return exact
+	}
 	return sweepHit{dist: t}
 }
 
@@ -207,7 +235,7 @@ func (sp *space) ray(origin, d vec3, maxDist float32, mask uint32, ignore uuid.U
 	found := false
 	for _, i := range sp.cand {
 		s := sp.at(i)
-		t, n, ok := s.rayCast(origin, d, maxDist)
+		t, n, ok := sp.colliderRay(s, origin, d, maxDist)
 		if !ok || (found && (t > best.Distance || (t == best.Distance && !uuidLess(s.id, best.Entity)))) {
 			continue
 		}
@@ -242,6 +270,7 @@ func (sp *space) capture() (func() error, error) {
 		statics: slices.Clone(sp.statics), keys: slices.Clone(sp.keys),
 		dyn: slices.Clone(sp.dyn), trig: slices.Clone(sp.trig), loading: sp.loading,
 		pairs: slices.Clone(sp.pairs), rebuilt: sp.rebuilt,
+		compounds: slices.Clone(sp.compounds), compoundChanged: sp.compoundChanged,
 		hasDecks: sp.hasDecks, grounds: slices.Clone(sp.grounds), ploughed: slices.Clone(sp.ploughed),
 		d: sp.d.clone(),
 	}
@@ -254,6 +283,7 @@ func (sp *space) capture() (func() error, error) {
 		sp.dyn = slices.Clone(saved.dyn)
 		sp.trig = slices.Clone(saved.trig)
 		sp.pairs = slices.Clone(saved.pairs)
+		sp.compounds = slices.Clone(saved.compounds)
 		sp.grounds = slices.Clone(saved.grounds)
 		sp.ploughed = slices.Clone(saved.ploughed)
 		sp.d = saved.d.clone()
@@ -273,7 +303,7 @@ func (sp *space) PlaceSphere(hand, spot vec3, radius float32, mask uint32) (phys
 	pad := vec3{radius, radius, radius}
 	sp.candidates(sub(hand, pad), add(hand, pad), mask, uuid.UUID{})
 	for _, i := range sp.cand {
-		if sp.at(i).distance(hand, hand, radius).dist < 0 {
+		if sp.distance(sp.at(i), hand, hand, radius).dist < 0 {
 			return physics.Hit{}, false
 		}
 	}

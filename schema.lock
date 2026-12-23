@@ -141,6 +141,48 @@
           "reference": "entity"
         }
       ]
+    },
+    {
+      "id": 123,
+      "name": "physics.compound",
+      "package": "github.com/trogonengine/physics",
+      "go_type": "CompoundShape",
+      "version": 1,
+      "fingerprint": "13933484d28ad806",
+      "fields": [
+        {
+          "id": 1,
+          "name": "counts",
+          "kind": "array",
+          "class": "authored",
+          "element": "uint",
+          "max_items": 1024
+        },
+        {
+          "id": 2,
+          "name": "points",
+          "kind": "array",
+          "class": "authored",
+          "element": "vec3",
+          "max_items": 65536
+        },
+        {
+          "id": 3,
+          "name": "positions",
+          "kind": "array",
+          "class": "authored",
+          "element": "vec3",
+          "max_items": 1024
+        },
+        {
+          "id": 4,
+          "name": "rotations",
+          "kind": "array",
+          "class": "authored",
+          "element": "quat",
+          "max_items": 1024
+        }
+      ]
     }
   ]
 }
