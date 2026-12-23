@@ -21,7 +21,8 @@ const (
 	Down
 	// Called is asked to get up, or to be put somewhere, after this tick.
 	Called
-	// Rising is the animation's again, blended with the pose it lay in.
+	// Rising is the animation's again, blended with the pose it lay in, or
+	// for a tick handed over to it (see [Dolls.Rise]).
 	Rising
 )
 
