@@ -14,6 +14,91 @@ Needs Go 1.27 or later.
 
 Add `physics.New()` to a Core app. An entity with a `physics.collider` (box, sphere or capsule) and a `physics.body` is dynamic: it falls, slides, bounces, stacks and sleeps. Static, kinematic and mesh colliders and characters block it. A world's `physics.Space` has its gravity, impulses, contact events and `Refused`, the bodies it could not simulate and why. Nothing resists rolling, so raise `angular_damping` on balls that should come to rest and sleep soon.
 
+### Convex hulls and compounds
+
+Use [NewConvexHull](convex.go) for a solid collision proxy with 4 to 64
+distinct local points spanning three dimensions. Build it once and share
+it across placements. The constructor handles unordered vertices,
+duplicates and interior points. A flat or non-finite input returns an error.
+
+Group hulls in a [Compound](convex_query.go) to preserve gaps. Each
+`ConvexPart` has its own rotation about its local origin and a position
+in the compound. Pass the compound's world position and rotation to
+`Overlap` along with the space returned by `physics.SpaceOf(w)`, a
+`physics.Filter` and a result slice. The [sled example](example_convex_test.go)
+checks two runners against terrain.
+
+Queries append unique entity IDs in stable order. The same entity may
+touch several parts or mesh triangles. Touching without penetration
+doesn't count. Reuse the result buffer with `hits[:0]` between calls.
+`ConvexPart.Penetration` also compares two hulls directly, returning
+the direction and depth needed to separate the first from the second.
+Use the same coordinate frame for both parts.
+
+#### Rigid-body contacts
+
+Register the compound on a solid box collider by stable entity ID before
+the next physics step. Use unit scale and place the parts in metres
+relative to the collider centre. The plugin copies the placements.
+
+```go
+half, err := physicsplugin.SetCompound(space, entityID, parts)
+if err != nil {
+    return err
+}
+collider.HalfExtents = half
+```
+
+The [ramp example](example_convex_test.go) shows a sliding crate.
+A dynamic box or compound meets each part of another registered box,
+whether static, kinematic or dynamic. The solver uses the contact
+points and normals for separation, linear and angular response, friction,
+bounce, sleeping and contact events. Ray casts, overlap queries and
+trigger tests against registered targets also use the parts.
+
+The enclosing box supplies broad-phase bounds. The solver distributes the
+body's mass among the parts by volume. It rotates about their common centre
+of mass and uses the full inertia tensor, including products of inertia for
+tilted or off-axis parts. Overlapping regions count once per part. Prefer
+non-overlapping pieces when matching the mass of a solid object.
+
+Use `props, err := parts.MassProperties(mass)` to inspect the volume, local
+centre and inertia. For attachments, add `props.Center` to the local
+`body.Center` returned by `rigid.Read` before computing point velocities.
+
+Capsules, sphere and box casts, characters, terrain and meshes meet the
+individual solids. CCD advances each candidate pair using its separating
+plane and a bound on rotational speed. It uses the solver's contact skin,
+the shortest interpolated rotation between tick poses and up to 64 steps
+per pair. Keep hulls simple. A box too small to contain the parts falls
+back to ordinary box contacts and queries.
+
+To save geometry in scenes and binary world files, attach the authored
+component to the collider entity. It stores each hull's input points,
+position and rotation. The next physics step rebuilds the registration
+on load or when the component changes.
+
+```go
+shape, half, err := parts.Authored()
+if err != nil {
+    return err
+}
+value, err := store.Add(entity, physicsplugin.CompoundShapeComponentID)
+if err != nil {
+    return err
+}
+*value.(*physicsplugin.CompoundShape) = shape
+collider.HalfExtents = half
+```
+
+Changing a registration wakes bodies and rebuilds contacts on the next
+step. [RemoveCompound](compound.go) restores ordinary box contacts.
+The next step drops registrations for missing entities, missing colliders,
+triggers and non-box shapes. Remove a registration explicitly before
+reusing the same ID within a tick. Runtime registrations participate in
+checkpoints and state hashes. Only the authored component goes into
+world files. Remove that component to clear an authored registration.
+
 ### Terrain
 
 Terrain is a set of grounds: grids of heights that gameplay adds and removes around the players, apart from the entities. Grounds that share their edge samples have no seam.

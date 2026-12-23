@@ -297,6 +297,16 @@ func (sp *space) simulate(dt float32) {
 	d := &sp.d
 	d.settled = true
 	d.contacts, d.breaks = d.contacts[:0], d.breaks[:0]
+	if sp.compoundChanged {
+		// Supports may have moved or disappeared without changing any
+		// box bounds. Rebuild contacts, including those of sleeping piles.
+		for i := range d.bodies {
+			b := &d.bodies[i]
+			b.asleep, b.still, b.first, b.count = false, 0, 0, 0
+		}
+		d.cache = d.cache[:0]
+		sp.compoundChanged = false
+	}
 	d.take()
 	if len(d.bodies) == 0 {
 		d.cache, d.obst, d.joints = d.cache[:0], d.obst[:0], d.joints[:0]
@@ -321,7 +331,7 @@ func (sp *space) simulate(dt float32) {
 	}
 	d.settled = false
 	d.link()
-	d.broad(dt, woken || d.rouseJoined())
+	d.broad(sp, dt, woken || d.rouseJoined())
 	d.narrow(sp)
 	d.pinUp(dt)
 	d.solve(dt)
@@ -448,7 +458,7 @@ func (sp *space) carry(id uuid.UUID, dt float32) (v, w, center vec3, ok bool) {
 
 // broad finds the pairs of bodies, and of bodies and obstacles, whose
 // bounds meet, and wakes the sleeping bodies that an awake one touches.
-func (d *dynamics) broad(dt float32, woken bool) {
+func (d *dynamics) broad(sp *space, dt float32, woken bool) {
 	for i := range d.bodies {
 		b := &d.bodies[i]
 		speed := length(b.v) + float32(length(d.gravity)*abs(b.def.GravityScale)*dt)
@@ -499,7 +509,7 @@ func (d *dynamics) broad(dt float32, woken bool) {
 			}
 		}
 		slices.Sort(d.pairs)
-		if !d.rouse() {
+		if !d.rouse(sp) {
 			d.against(axis, widest)
 			return
 		}
@@ -525,7 +535,7 @@ func (d *dynamics) broadAxis() int {
 
 // rouse wakes the sleeping bodies that awake ones touch. It reports whether
 // it woke any, for then their own pairs are missing.
-func (d *dynamics) rouse() bool {
+func (d *dynamics) rouse(sp *space) bool {
 	woke := false
 	for _, p := range d.pairs {
 		a, b := &d.bodies[p>>32], &d.bodies[uint32(p)]
@@ -533,7 +543,9 @@ func (d *dynamics) rouse() bool {
 			continue
 		}
 		d.found.count = 0
-		d.found.pair(&a.sh, &b.sh, a.margin+b.margin)
+		if !sp.compoundPair(&a.sh, &b.sh, a.margin+b.margin) {
+			d.found.pair(&a.sh, &b.sh, a.margin+b.margin)
+		}
 		if d.found.count > 0 {
 			a.asleep, b.asleep = false, false
 			woke = true
@@ -653,7 +665,9 @@ func (d *dynamics) narrow(sp *space) {
 			j := uint32(d.pairs[np])
 			o := &d.bodies[j]
 			d.found.count = 0
-			d.found.pair(&b.sh, &o.sh, b.margin+o.margin)
+			if !sp.compoundPair(&b.sh, &o.sh, b.margin+o.margin) {
+				d.found.pair(&b.sh, &o.sh, b.margin+o.margin)
+			}
 			d.keep(b, i, old, partner{
 				id: o.id, slot: int32(j), center: o.com, rot: o.rot, paired: true,
 				friction: sqrt(float32(b.def.Friction * o.def.Friction)), bounce: max(b.def.Restitution, o.def.Restitution),
@@ -667,7 +681,11 @@ func (d *dynamics) narrow(sp *space) {
 				d.one = append(d.one, int32(uint32(d.blocked[nb])))
 			}
 			d.found.count = 0
-			d.found.collide(&b.sh, trail{d.solid, d.one}, b.margin+d.margins[k])
+			if parts := sp.parts(&b.sh); len(parts) > 0 && (&d.solid[k]).tri {
+				d.found.meshParts(&b.sh, parts, trail{d.solid, d.one}, b.margin+d.margins[k])
+			} else if !sp.compoundPair(&b.sh, &d.solid[k], b.margin+d.margins[k]) {
+				d.found.collide(&b.sh, trail{d.solid, d.one}, b.margin+d.margins[k])
+			}
 			o := with
 			o.id, o.slot, o.center = d.solid[k].id, d.solidAt[k], d.centers[int(d.solidAt[k])-len(d.bodies)]
 			if d.solid[k].char {
@@ -688,7 +706,11 @@ func (d *dynamics) narrow(sp *space) {
 				continue
 			}
 			d.found.count = 0
-			d.found.collide(&b.sh, trail{sp.statics, d.one[k:e]}, b.margin)
+			if parts := sp.parts(&b.sh); len(parts) > 0 && (o).tri {
+				d.found.meshParts(&b.sh, parts, trail{sp.statics, d.one[k:e]}, b.margin)
+			} else if !sp.compoundPair(&b.sh, o, b.margin) {
+				d.found.collide(&b.sh, trail{sp.statics, d.one[k:e]}, b.margin)
+			}
 			with.id, with.slot = o.id, int32(len(d.slots)-1)
 			d.keep(b, i, old, with)
 		}
@@ -769,13 +791,18 @@ func (d *dynamics) move(sp *space) {
 		b.setVelocity(s.v, s.w)
 		b.place(sp, add(b.com, s.dp), normQuat(mulQuat(s.dq, b.rot)))
 	}
+	d.compoundCCD(sp)
 	for i := range d.bodies {
 		b := &d.bodies[i]
-		if b.asleep || b.fixed || !d.fast(i) {
+		if b.asleep || b.fixed || !d.fast(i) || len(sp.parts(&b.sh)) > 0 {
 			continue
 		}
 		dir, l := normalize(d.slots[i].dp)
-		if h := sp.meet(b, dir, l); h.hit {
+		limit := l
+		if len(sp.compounds) > 0 {
+			limit *= b.fraction
+		}
+		if h := sp.meet(b, dir, limit); h.hit {
 			t := h.dist / l
 			to := b.endRot
 			if float32(to.W*b.rot.W)+dot(to.V, b.rot.V) < 0 {
@@ -826,7 +853,7 @@ func (sp *space) meet(b *body, dir vec3, dist float32) sweepHit {
 	d.one, d.chars = d.one[:0], d.chars[:0]
 	for _, i := range sp.cand {
 		s := sp.at(i)
-		if d.apart(b, s.id) {
+		if d.apart(b, s.id) || len(sp.parts(s)) > 0 {
 			continue
 		}
 		if s.char && s.distance(p, q, b.small).dist > 1.5*skin {
@@ -873,6 +900,9 @@ func (b *body) place(sp *space, com vec3, rot quat) {
 	sh := &sp.dyn[b.dyn]
 	if sh.box {
 		sh.center, sh.rot = com, rot
+		if b.centroid != (vec3{}) {
+			sh.center = sub(com, rotate(rot, b.centroid))
+		}
 	} else {
 		arm := rotate(rot, unrotate(b.rot, sub(b.sh.b, b.com)))
 		sh.a, sh.b = sub(com, arm), add(com, arm)

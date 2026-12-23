@@ -530,6 +530,15 @@ func (k *pin) runs(j *joint, a, b *slot) bool {
 // refresh turns the inverse inertia of a joined body with it.
 func (b *body) refresh(s *slot) {
 	i := b.invInertia
+	if b.invProducts != (vec3{}) {
+		rot := mulQuat(s.dq, b.rot)
+		for r := range 3 {
+			var axis vec3
+			axis[r] = 1
+			s.inv[r] = rotate(rot, tensorProduct(i, b.invProducts, unrotate(rot, axis)))
+		}
+		return
+	}
 	if i[0] == i[1] && i[1] == i[2] {
 		return
 	}

@@ -78,6 +78,12 @@ func (m *mover) push(pos vec3) vec3 {
 			if !overlaps(lo, hi, sh.lo, sh.hi) {
 				continue
 			}
+			if len(sp.parts(sh)) > 0 {
+				if h := sp.castRound(sh, add(a, end), add(b, end), m.b.Radius, neg(p.dir), p.distance); h.hit && h.dist < best {
+					best, normal = h.dist, h.normal
+				}
+				continue
+			}
 			t := float32(0)
 			for range 32 {
 				offset := scale(p.dir, p.distance-t)

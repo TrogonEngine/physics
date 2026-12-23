@@ -14,7 +14,9 @@ func (d *dynamics) tread(sp *space, b *body, i int, old []manifold, with partner
 	}
 	sp.gather()
 	s := &sp.soil
-	if b.sh.box {
+	if parts := sp.parts(&b.sh); len(parts) > 0 {
+		sp.groundParts(&b.sh, parts, b.margin)
+	} else if b.sh.box {
 		h := frame(&b.sh)
 		h.c = sub(h.c, base)
 		sp.boxy(&h, b.margin)

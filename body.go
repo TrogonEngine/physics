@@ -21,24 +21,27 @@ type body struct {
 	pos, com vec3              // the entity's origin and the centre of mass
 	rot      quat
 	off      vec3 // com from pos, in the body's frame
+	centroid vec3 // com from collider centre, in the body's frame
 	v, w     vec3 // world space
 
-	invMass             float32
-	inertia, invInertia vec3    // principal, in the body's frame; the inverse is 0 on a locked axis
-	small, large        float32 // the shape's least half thickness and greatest radius
-	margin              float32 // how far around the shape contacts are looked for
-	still               float32 // seconds below the sleep speed
-	asleep, slept       bool    // now, and after the last step
-	fixed               bool    // a singular or missing parent freezes it
-	known               bool    // it was there in the last step
-	joined              bool    // a joint at work holds it
-	first, count        int32   // its manifolds in dynamics.cache
-	linkAt, links       int32   // what its joints keep it apart from, in dynamics.links
-	dyn                 int32   // its shape in space.dyn
+	invMass               float32
+	inertia, invInertia   vec3    // tensor diagonal in the body's frame, inverse zero on locked axes
+	products, invProducts vec3    // symmetric xy, xz and yz entries
+	small, large          float32 // the shape's least half thickness and greatest radius
+	margin                float32 // how far around the shape contacts are looked for
+	still                 float32 // seconds below the sleep speed
+	asleep, slept         bool    // now, and after the last step
+	fixed                 bool    // a singular or missing parent freezes it
+	known                 bool    // it was there in the last step
+	joined                bool    // a joint at work holds it
+	first, count          int32   // its manifolds in dynamics.cache
+	linkAt, links         int32   // what its joints keep it apart from, in dynamics.links
+	dyn                   int32   // its shape in space.dyn
 
-	endPos vec3 // where the step leaves the entity
-	endRot quat
-	moved  bool // endPos and endRot are to be written
+	fraction float32 // compound CCD time within the tick
+	endPos   vec3    // where the step leaves the entity
+	endRot   quat
+	moved    bool // endPos and endRot are to be written
 }
 
 // refusal returns why the body b with collider m is not simulated, or "".
@@ -69,7 +72,11 @@ func (p *Plugin) refusal(e world.Entity, m *seenCollider, b *physics.RigidBody) 
 	case !finite(b.GravityScale):
 		return "gravity_scale must be finite"
 	}
-	if im, in := m.massOf(b.Mass); !finite(im) || !finite3(in) || !finite3(inverse(in)) || !(min(in[0], in[1], in[2]) > 0) {
+	if group := p.sp.compoundFor(sh); group != nil {
+		if _, _, ok := group.mass.inverse(b.Mass, b.LockRotation); !ok || !finite(1/b.Mass) {
+			return "the mass does not suit the compound's size"
+		}
+	} else if im, in := m.massOf(b.Mass); !finite(im) || !finite3(in) || !finite3(inverse(in)) || !(min(in[0], in[1], in[2]) > 0) {
 		return "the mass does not suit the shape's size"
 	}
 	return ""
@@ -194,17 +201,30 @@ func (p *Plugin) load(r charRef, b *body) {
 	b.def = *rb
 	b.def.LinearVelocity, b.def.AngularVelocity, b.def.Sleeping = vec3{}, vec3{}, false
 	b.pos, b.rot, b.off = g.Position, normQuat(g.Rotation), mul(c.Center, g.Scale)
-	b.com = add(b.pos, rotate(b.rot, b.off))
-	b.invMass, b.inertia = m.massOf(rb.Mass)
-	b.invInertia = inverse(b.inertia)
-	for axis := range 3 {
-		if rb.LockRotation>>axis&1 == 1 {
-			b.invInertia[axis] = 0
+	if group := p.sp.compoundFor(&b.sh); group != nil {
+		b.centroid = group.mass.Center
+		b.off = add(b.off, b.centroid)
+		b.invMass = 1 / rb.Mass
+		t := group.mass.Inertia
+		b.inertia = scale(vec3{t[0], t[4], t[8]}, rb.Mass)
+		b.products = scale(vec3{t[1], t[2], t[5]}, rb.Mass)
+		b.invInertia, b.invProducts, _ = group.mass.inverse(rb.Mass, rb.LockRotation)
+	} else {
+		b.invMass, b.inertia = m.massOf(rb.Mass)
+		b.invInertia = inverse(b.inertia)
+		for axis := range 3 {
+			if rb.LockRotation>>axis&1 == 1 {
+				b.invInertia[axis] = 0
+			}
 		}
 	}
+	b.com = add(b.pos, rotate(b.rot, b.off))
 	if b.sh.box {
 		h := b.sh.half
 		b.small, b.large = min(h[0], h[1], h[2]), length(h)
+		if b.centroid != (vec3{}) {
+			b.large += length(b.centroid)
+		}
 	} else {
 		b.small, b.large = b.sh.radius, b.sh.radius+float32(length(sub(b.sh.b, b.sh.a))/2)
 	}
@@ -242,7 +262,7 @@ func (b *body) setVelocity(v, w vec3) {
 
 // turned returns the world inverse inertia applied to a.
 func (b *body) turned(a vec3) vec3 {
-	return rotate(b.rot, mul(b.invInertia, unrotate(b.rot, a)))
+	return rotate(b.rot, tensorProduct(b.invInertia, b.invProducts, unrotate(b.rot, a)))
 }
 
 // impulse applies an impulse at an offset from the centre of mass.

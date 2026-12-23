@@ -77,6 +77,11 @@ func (sp *space) BoxCast(center mgl32.Vec3, rot mgl32.Quat, halfExtents mgl32.Ve
 			switch s := sp.at(sp.cand[k]); {
 			case s.tri:
 				idx = append(idx, sp.cand[k]-off)
+			case len(sp.parts(s)) > 0:
+				m := hullMotion{sh: c.q, delta: end}
+				if hit := m.cast(&hullMotion{sh: *s, parts: sp.parts(s)}, 1, false); hit.hit {
+					c.offer(float32(hit.dist*maxDist), hit.normal, hit.point, s.id)
+				}
 			case s.box:
 				c.meet(sp, &c.q, s, trail{}, nil, 0, 0, vec3{})
 			default:
