@@ -430,7 +430,7 @@ func (f *polygon) clip(n, at vec3) {
 // within margin of it. The normal from B to A is ref's if ref is B's face.
 // If none is, as where an edge crosses a corner, whole takes the deepest
 // point beside the face.
-func (s *patches) faces(ref, inc *polygon, refIsB, whole bool, margin float32) {
+func (s *patches) faces(ref, inc *polygon, refIsB, whole bool, margin float32) bool {
 	low := inc.v[0]
 	for _, x := range inc.v[:inc.count] {
 		if dot(x, ref.n) < dot(low, ref.n) {
@@ -447,11 +447,14 @@ func (s *patches) faces(ref, inc *polygon, refIsB, whole bool, margin float32) {
 	if !refIsB {
 		n = neg(n)
 	}
+	hit := false
 	for _, x := range inc.v[:inc.count] {
 		if sep := dot(sub(x, ref.v[0]), ref.n); sep <= margin {
 			s.add(n, madd(x, ref.n, float32(-0.5*sep)), sep)
+			hit = true
 		}
 	}
+	return hit
 }
 
 // edge returns the box's edge along axis i that is farthest towards n.

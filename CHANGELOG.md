@@ -1,5 +1,18 @@
 # Changelog
 
+## v0.1.1 - 2026-12-23
+
+### Fixed
+
+- fix(ci): reject version downgrades and start checks for generated PRs ([#35](https://github.com/TrogonEngine/physics/pull/35))
+
+### Changed
+
+- Test the static BVH and ground sweeps directly ([#33](https://github.com/TrogonEngine/physics/pull/33))
+- Collide convex hulls and compounds, and let meshes be rigid bodies ([#32](https://github.com/TrogonEngine/physics/pull/32))
+
+[Full comparison](https://github.com/TrogonEngine/physics/compare/v0.1.0...v0.1.1)
+
 ## v0.1.0 - 2026-12-21
 
 ### Changed

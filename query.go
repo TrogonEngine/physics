@@ -60,7 +60,7 @@ func (sp *space) RayCastAll(origin, dir mgl32.Vec3, maxDist float32, f physics.F
 	sp.hits = sp.hits[:0]
 	for _, i := range sp.cand {
 		s := sp.at(i)
-		if t, n, ok := s.rayCast(origin, d, maxDist); ok {
+		if t, n, ok := sp.colliderRay(s, origin, d, maxDist); ok {
 			sp.hits = append(sp.hits, physics.Hit{Entity: s.id, Point: madd(origin, d, t), Normal: n, Distance: t})
 		}
 	}
@@ -137,7 +137,7 @@ func (sp *space) overlap(q *shape, f physics.Filter, dst []uuid.UUID) []uuid.UUI
 		if len(dst) > first && dst[len(dst)-1] == s.id {
 			continue
 		}
-		if shapesOverlap(q, s) {
+		if sp.colliderOverlap(q, s) {
 			dst = append(dst, s.id)
 		}
 	}
