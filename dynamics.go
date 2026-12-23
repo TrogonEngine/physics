@@ -441,12 +441,13 @@ func (sp *space) carry(id uuid.UUID, dt float32) (v, w, center vec3, ok bool) {
 	}
 	now, was := &sp.kin[i], &sp.prior[j]
 	if now.box != was.box || now.isMesh != was.isMesh || now.mesh != was.mesh || now.rev != was.rev || now.half != was.half ||
+		now.cvx != was.cvx || now.parts != was.parts ||
 		now.radius != was.radius || abs(length(sub(now.b, now.a))-length(sub(was.b, was.a))) > samePoint {
 		return v, w, center, false
 	}
 	to := now.center
 	center = was.center
-	if !now.box && !now.isMesh {
+	if now.round() {
 		to, center = scale(add(now.a, now.b), 0.5), scale(add(was.a, was.b), 0.5)
 	}
 	step := sub(to, center)
@@ -832,7 +833,17 @@ func (d *dynamics) fast(i int) bool {
 func (sp *space) meet(b *body, dir vec3, dist float32) sweepHit {
 	r := b.small - clamp(float32(0.25*b.small), 0.015, float32(0.5*b.small))
 	p, q := b.sh.a, b.sh.b
-	if b.sh.box {
+	switch {
+	case b.sh.cvx != nil:
+		p, q = b.com, b.com
+	case b.sh.parts != nil:
+		core := b.sh.partOf(b.sh.parts.core)
+		c, t := core.center, core.thickness()
+		if core.round() {
+			c = scale(add(core.a, core.b), 0.5)
+		}
+		p, q, r = c, c, t-clamp(float32(0.25*t), 0.015, float32(0.5*t))
+	case b.sh.box:
 		h := frame(&b.sh)
 		long := 0
 		for i := range 3 {
@@ -898,7 +909,7 @@ func (sp *space) meet(b *body, dir vec3, dist float32) sweepHit {
 func (b *body) place(sp *space, com vec3, rot quat) {
 	b.endPos, b.endRot, b.moved = sub(com, rotate(rot, b.off)), rot, true
 	sh := &sp.dyn[b.dyn]
-	if sh.box {
+	if !sh.round() {
 		sh.center, sh.rot = com, rot
 		if b.centroid != (vec3{}) {
 			sh.center = sub(com, rotate(rot, b.centroid))

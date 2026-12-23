@@ -24,14 +24,21 @@ type seenCollider struct {
 	id   uuid.UUID
 	c    physics.Collider
 	g    world.GlobalTransform
-	sh   shape // fromCollider's, with id
+	sh   shape // fromCollider's, with id; a hull or compound built
+	base shape // a hull or compound of a mesh before it is built
 	turn quat  // a kinematic collider's rotation
 	pass uint64
 
 	// A rigid body's mass and massOf's answer for it.
 	mass, invMass float32
 	inertia       vec3
+	axes          quat
+	locked        bool
 	massOK        bool
+
+	// The mesh revision sh was built at.
+	solidRev uint32
+	solidOK  bool
 
 	// A mesh trigger's or a kinematic mesh's triangles, for mesh revision
 	// trisRev.
@@ -61,19 +68,22 @@ func (sp *space) seen(e world.Entity, id uuid.UUID, c *physics.Collider, g *worl
 	*m = seenCollider{e: e, id: id, c: *c, g: *g, pass: sp.pass, tris: m.tris[:0], scanAt: -1}
 	fromCollider(&m.sh, c, g.Position, g.Rotation, g.Scale)
 	m.sh.id = id
+	if m.sh.fromMesh != 0 {
+		m.base = m.sh
+	}
 	if c.Motion == physics.MotionKinematic {
 		m.turn = normQuat(g.Rotation)
 	}
 	return m, false
 }
 
-// massOf is massOf(&m.sh, mass), kept for the mass it was asked for.
-func (m *seenCollider) massOf(mass float32) (float32, vec3) {
-	if !m.massOK || !same(m.mass, mass) {
-		m.invMass, m.inertia = massOf(&m.sh, mass)
-		m.mass, m.massOK = mass, true
+// massOf is massOf(&m.sh, mass, locked), kept for what it was asked.
+func (m *seenCollider) massOf(mass float32, locked bool) (float32, vec3, quat) {
+	if !m.massOK || !same(m.mass, mass) || m.locked != locked {
+		m.invMass, m.inertia, m.axes = massOf(&m.sh, mass, locked)
+		m.mass, m.locked, m.massOK = mass, locked, true
 	}
-	return m.invMass, m.inertia
+	return m.invMass, m.inertia, m.axes
 }
 
 // triangles appends the triangles of mesh collider sh, which is m's with

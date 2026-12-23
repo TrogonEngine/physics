@@ -2,6 +2,8 @@
 
 package physics
 
+import "slices"
+
 // The contacts of rigid bodies with the grounds, for narrow and meet.
 
 // tread adds the manifolds of body i with the grounds near it, one set for
@@ -16,12 +18,16 @@ func (d *dynamics) tread(sp *space, b *body, i int, old []manifold, with partner
 	s := &sp.soil
 	if parts := sp.parts(&b.sh); len(parts) > 0 {
 		sp.groundParts(&b.sh, parts, b.margin)
-	} else if b.sh.box {
-		h := frame(&b.sh)
-		h.c = sub(h.c, base)
-		sp.boxy(&h, b.margin)
+	} else if b.sh.parts != nil {
+		s.kept = s.kept[:0]
+		for k := range b.sh.parts.parts {
+			p := b.sh.partOf(k)
+			sp.touch(&p, base, b.margin)
+			s.kept = append(s.kept, s.marks...)
+		}
+		s.marks = append(s.marks[:0], s.kept...)
 	} else {
-		sp.round(sub(b.sh.a, base), sub(b.sh.b, base), b.sh.radius, b.margin)
+		sp.touch(&b.sh, base, b.margin)
 	}
 	if len(s.marks) == 0 {
 		return
@@ -39,6 +45,132 @@ func (d *dynamics) tread(sp *space, b *body, i int, old []manifold, with partner
 			}
 		}
 		d.keep(b, i, old, with)
+	}
+}
+
+// touch fills in s.marks for a shape, no compound, as round does.
+func (sp *space) touch(sh *shape, base vec3, reach float32) {
+	switch {
+	case sh.box:
+		h := frame(sh)
+		h.c = sub(h.c, base)
+		sp.boxy(&h, reach)
+	case sh.cvx != nil:
+		sp.hully(sh, base, reach)
+	default:
+		sp.round(sub(sh.a, base), sub(sh.b, base), sh.radius, reach)
+	}
+}
+
+// hully is round for a hull, as boxy is for a box: the corners of the face
+// that most faces a surface lie on it, peaks on its faces, and its lowest
+// edges on creases.
+func (sp *space) hully(sh *shape, base vec3, reach float32) {
+	s := &sp.soil
+	s.marks = s.marks[:0]
+	c := sh.cvx
+	var g solid
+	g.place(sh, sh.center, sh.rot)
+	at := sub(sh.center, base)
+	var corners [maxHullPoints]vec3
+	var sunk [maxHullPoints]bool
+	for k, v := range c.verts {
+		corners[k] = add(at, rotate(sh.rot, v))
+	}
+	// The corners of the face that most faces n.
+	facing := func(n vec3) []uint8 { return g.ring(g.facing(unrotate(sh.rot, n))) }
+	for k := range c.verts {
+		var m mark
+		if m, sunk[k] = sp.under(corners[k]); sunk[k] && slices.Contains(facing(m.normal), uint8(k)) {
+			s.marks = append(s.marks, m)
+		}
+	}
+	for i := range s.facets {
+		f := &s.facets[i]
+		if dot(sub(at, f.a), f.n)+g.low(unrotate(sh.rot, f.n)) > reach {
+			continue
+		}
+		for _, x8 := range facing(f.n) {
+			k := int(x8)
+			x := corners[k]
+			if sunk[k] {
+				continue
+			}
+			if d := dot(sub(x, f.a), f.n); d >= -1e-4 && d <= reach {
+				if y := madd(x, f.n, -d); f.holds(y, rim) {
+					s.mark(d, f.n, y, f.at)
+				}
+			}
+		}
+	}
+	for i := range s.peaks {
+		k := &s.peaks[i]
+		w := unrotate(sh.rot, sub(k.p, at))
+		outside, out := 0, 0
+		for j := range c.faces {
+			if dot(c.faces[j].n, w)-c.faces[j].d > 0 {
+				outside, out = outside+1, j
+			}
+		}
+		if outside > 1 {
+			continue
+		}
+		best, n, found := float32(0), vec3{}, false
+		for j := range c.faces {
+			if outside == 1 && j != out {
+				continue
+			}
+			d := dot(c.faces[j].n, w) - c.faces[j].d
+			if d > reach || (found && d <= best) {
+				continue
+			}
+			if u := neg(rotate(sh.rot, c.faces[j].n)); k.allows(u) {
+				best, n, found = d, u, true
+			}
+		}
+		if found {
+			s.mark(best, n, k.p, k.at)
+		}
+	}
+	// An edge of the hull on a crease, as for a box: only what is lowest
+	// along the crease's normal, and only if nothing else holds a hull
+	// that is deep in the ground.
+	deep := -0.5 * c.inner
+	sure := len(s.marks)
+	for i := range s.creases {
+		cr := &s.creases[i]
+		edge := sub(cr.b, cr.a)
+		var best mark
+		found := false
+		for _, e := range c.edges {
+			p, q := corners[e.a], corners[e.b]
+			x := cross(sub(q, p), edge)
+			if dot(x, x) < float32(1e-3*dot(edge, edge))*dot(sub(q, p), sub(q, p)) {
+				continue
+			}
+			n, _ := normalize(x)
+			if !cr.allows(n) {
+				if n = neg(n); !cr.allows(n) {
+					continue
+				}
+			}
+			// The edge leads towards the crease.
+			nl := unrotate(sh.rot, n)
+			if low := g.low(nl); dot(c.verts[e.a], nl) > low+samePoint || dot(c.verts[e.b], nl) > low+samePoint {
+				continue
+			}
+			d := dot(sub(p, cr.a), n)
+			if d > reach || (found && d <= best.dist) {
+				continue
+			}
+			if _, _, u, v, ok := cr.across(p, sub(q, p), edge, 0.03); ok && (d >= 0 || sp.buried(madd(p, sub(q, p), u))) {
+				best = mark{contact: contact{dist: d, normal: n, point: madd(cr.a, edge, v)}, at: cr.at}
+				found = true
+			}
+		}
+		if found && (best.dist >= deep || sure == 0) {
+			s.marks = append(s.marks, best)
+		}
 	}
 }
 

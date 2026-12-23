@@ -55,7 +55,7 @@ func minor2(a, b, c, d float64) float64 {
 	return float64(a*d) - float64(b*c)
 }
 
-func (m *volumeMoments) addHull(p []vec3, faces []hullFace) {
+func (m *volumeMoments) addHull(p []vec3, faces []convexFace) {
 	for _, f := range faces {
 		if f.a == 0 || f.b == 0 || f.c == 0 {
 			continue

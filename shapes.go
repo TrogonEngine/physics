@@ -9,7 +9,7 @@ import (
 )
 
 // shape is a collider or character in world space: a box, a triangle of
-// a mesh collider, or a rounded segment (a capsule; a sphere when a == b).
+// a mesh collider, a convex hull, a compound, or a rounded segment.
 type shape struct {
 	id      uuid.UUID
 	box     bool
@@ -20,7 +20,9 @@ type shape struct {
 	layer   uint32
 	mask    uint32 // a trigger's or a rigid body's mask
 	turn    quat   // a kinematic collider's rotation, whatever its shape
-	// Box.
+	// Boxes, hulls and compounds share a center and rotation.
+	cvx    *convex
+	parts  *compound
 	center vec3
 	rot    quat
 	half   vec3
@@ -33,12 +35,25 @@ type shape struct {
 	isMesh bool
 	mesh   uuid.UUID
 	rev    uint32
+	// A hull or a compound of a mesh: what the plugin builds from mesh at
+	// rev, scaled by half; until then, at the mesh's origin with no cvx or
+	// parts.
+	fromMesh uint8
 	// World-space bounds.
 	lo, hi vec3
 }
 
 // bounds sets the shape's world-space bounding box.
 func (s *shape) bounds() {
+	if s.parts != nil {
+		s.partsBounds()
+		return
+	}
+	if s.cvx != nil {
+		s.hullBounds()
+		return
+	}
+
 	if s.tri {
 		s.lo, s.hi = vmin(vmin(s.a, s.b), s.c), vmax(vmax(s.a, s.b), s.c)
 		return
@@ -83,6 +98,18 @@ type contact struct {
 // distance returns the contact between the rounded segment p-q of radius
 // r and s.
 func (s *shape) distance(p, q vec3, r float32) contact {
+	if s.parts != nil {
+		return s.partsDistance(p, q, r)
+	}
+	return s.distanceOne(p, q, r)
+}
+
+// distanceOne is distance for any shape but a compound.
+func (s *shape) distanceOne(p, q vec3, r float32) contact {
+	if s.cvx != nil {
+		return segmentHull(p, q, r, s)
+	}
+
 	if s.box {
 		return segmentBox(p, q, r, s.center, s.rot, s.half)
 	}
@@ -237,6 +264,18 @@ func segmentHitsBox(p, q, half vec3) bool {
 // meets s, within maxDist. A ray starting inside hits at 0, with the
 // normal facing back along the ray.
 func (s *shape) rayCast(o, d vec3, maxDist float32) (float32, vec3, bool) {
+	if s.parts != nil {
+		return s.partsRay(o, d, maxDist)
+	}
+	return s.rayOne(o, d, maxDist)
+}
+
+// rayOne is rayCast for any shape but a compound.
+func (s *shape) rayOne(o, d vec3, maxDist float32) (float32, vec3, bool) {
+	if s.cvx != nil {
+		return rayHull(o, d, maxDist, s)
+	}
+
 	if s.box {
 		return rayBox(o, d, maxDist, s.center, s.rot, s.half)
 	}
@@ -321,6 +360,16 @@ func rayCapsule(o, d vec3, maxDist float32, a, b vec3, r float32) (float32, vec3
 	return best, bestN, hit
 }
 
+// What a shape of a mesh is.
+const (
+	meshHull  = 1
+	meshParts = 2
+)
+
+// unbuilt reports whether s is a hull or a compound of a mesh that the
+// plugin has not built: its mesh is loading, missing or flat.
+func (s *shape) unbuilt() bool { return s.fromMesh != 0 && s.cvx == nil && s.parts == nil }
+
 // fromCollider builds a shape from a collider at a global transform. A
 // mesh collider becomes a record (isMesh) with no bounds; rev is left 0.
 func fromCollider(s *shape, c *physics.Collider, pos vec3, rot quat, scl vec3) {
@@ -330,6 +379,13 @@ func fromCollider(s *shape, c *physics.Collider, pos vec3, rot quat, scl vec3) {
 	switch c.Shape {
 	case physics.ShapeMesh:
 		s.isMesh, s.mesh, s.center, s.rot, s.half = true, c.Mesh, center, rot, scl
+		s.lo, s.hi = center, center
+		return
+	case physics.ShapeHull, physics.ShapeCompound:
+		s.fromMesh, s.mesh, s.center, s.rot, s.half = meshHull, c.Mesh, center, rot, scl
+		if c.Shape == physics.ShapeCompound {
+			s.fromMesh = meshParts
+		}
 		s.lo, s.hi = center, center
 		return
 	case physics.ShapeBox:
@@ -363,6 +419,21 @@ func characterShape(s *shape, c *physics.CharacterBody, pos vec3) {
 // nine pairwise edge cross products. A triangle is a surface: a shape
 // wholly on one side of it, or inside a closed mesh, does not overlap it.
 func shapesOverlap(a, b *shape) bool {
+	if a.parts != nil || b.parts != nil {
+		return partsOverlap(a, b)
+	}
+	return overlapOne(a, b)
+}
+
+// overlapOne is shapesOverlap where neither shape is a compound.
+func overlapOne(a, b *shape) bool {
+	switch {
+	case a.cvx != nil:
+		return hullOverlap(a, b)
+	case b.cvx != nil:
+		return hullOverlap(b, a)
+	}
+
 	if a.tri {
 		if b.tri {
 			return trianglesOverlap(a, b)

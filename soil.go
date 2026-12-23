@@ -30,6 +30,7 @@ type soil struct {
 	creases []crease
 	peaks   []peak
 	marks   []mark // scratch of touching
+	kept    []mark // and of a compound's parts
 }
 
 type facetKind uint8

@@ -34,41 +34,74 @@ func (sp *space) compoundPair(a, b *shape, margin float32) bool {
 	if len(sp.compounds) == 0 || a.tri || b.tri {
 		return false
 	}
-	pa, pb := sp.parts(a), sp.parts(b)
-	if len(pa)+len(pb) == 0 {
+	if len(sp.parts(a))+len(sp.parts(b)) == 0 {
 		return false
 	}
 	s := &sp.d.found
 	switch {
-	case !a.box:
-		s.roundCompound(a, b, pb, margin)
-	case !b.box:
+	case a.round():
+		s.roundCompound(a, b, sp.parts(b), margin)
+		return true
+	case b.round():
 		s.flip = true
-		s.roundCompound(b, a, pa, margin)
+		s.roundCompound(b, a, sp.parts(a), margin)
 		s.flip = false
-	default:
-		s.compound(a, b, pa, pb, margin)
+		return true
 	}
+	// The solid pieces first: their points are merged about a's centre.
+	rounded := false
+	for i := range a.pieces() {
+		x := a.piece(i)
+		for j := range b.pieces() {
+			y := b.piece(j)
+			if x.round() || y.round() {
+				rounded = true
+				continue
+			}
+			s.compound(&x, &y, sp.solids(&x), sp.solids(&y), a.center, margin)
+		}
+	}
+	s.shift(a.center)
+	if !rounded {
+		return true
+	}
+	for i := range a.pieces() {
+		if x := a.piece(i); x.round() {
+			s.roundCompound(&x, b, sp.parts(b), margin)
+		}
+	}
+	s.flip = true
+	for j := range b.pieces() {
+		if y := b.piece(j); y.round() {
+			s.roundCompound(&y, a, sp.parts(a), margin)
+		}
+	}
+	s.flip = false
 	return true
 }
 
-func (s *patches) compound(a, b *shape, pa, pb Compound, margin float32) {
+// compound adds the contacts of two solids, relative to origin.
+func (s *patches) compound(a, b *shape, pa, pb Compound, origin vec3, margin float32) {
 	var sa, sb hullScratch
 	for i := range max(1, len(pa)) {
-		x := sa.solid(a, pa, i, a.center)
+		x := sa.solid(a, pa, i, origin)
 		for j := range max(1, len(pb)) {
-			y := sb.solid(b, pb, j, a.center)
+			y := sb.solid(b, pb, j, origin)
 			if n, depth, ok := x.contact(y.polytope, margin); ok {
 				s.convex(&x, &y, n, depth, margin)
 			}
 		}
 	}
+}
+
+// shift moves the points found so far by the origin they are relative to.
+func (s *patches) shift(origin vec3) {
 	// Clip and merge points near the origin before returning them in
 	// world space for the lever arms and persistent contact cache.
 	for i := range s.count {
 		t := &s.list[i]
 		for j := range t.count {
-			t.pts[j].p = add(t.pts[j].p, a.center)
+			t.pts[j].p = add(t.pts[j].p, origin)
 		}
 	}
 }

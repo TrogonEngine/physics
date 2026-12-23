@@ -25,11 +25,12 @@ func (sp *space) collectPushes() {
 			continue
 		}
 		prev := &sp.prior[n]
-		if prev.rot != now.rot || prev.half != now.half || prev.mesh != now.mesh || prev.rev != now.rev || prev.box != now.box || prev.radius != now.radius {
+		if prev.rot != now.rot || prev.half != now.half || prev.mesh != now.mesh || prev.rev != now.rev || prev.box != now.box || prev.radius != now.radius ||
+			prev.cvx != now.cvx || prev.parts != now.parts {
 			continue
 		}
 		delta := sub(now.center, prev.center)
-		if !now.box && !now.isMesh {
+		if now.round() {
 			delta = sub(now.a, prev.a)
 		}
 		dir, l := normalize(delta)

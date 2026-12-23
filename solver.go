@@ -363,7 +363,7 @@ func (b *body) turn(s *slot, h float32) {
 	if dot(s.w, s.w) < 0.01 || b.def.LockRotation != 0 || (b.products == (vec3{}) && b.inertia[0] == b.inertia[1] && b.inertia[1] == b.inertia[2]) {
 		return
 	}
-	before, after := mulQuat(was, b.rot), mulQuat(s.dq, b.rot)
-	l := rotate(before, tensorProduct(b.inertia, b.products, unrotate(before, s.w)))
-	s.w = rotate(after, tensorProduct(b.invInertia, b.invProducts, unrotate(after, l)))
+	before, after := mulQuat(was, b.frame()), mulQuat(s.dq, b.frame())
+	l := rotate(before, tensorMul(b.inertia, b.products, unrotate(before, s.w)))
+	s.w = rotate(after, tensorMul(b.invInertia, b.invProducts, unrotate(after, l)))
 }

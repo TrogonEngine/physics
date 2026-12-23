@@ -20,7 +20,7 @@ func (m *hullMotion) at(t float32) shape {
 	step := scale(m.delta, t)
 	if m.spin > 0 {
 		q := normQuat(quat{W: s.rot.W + float32((m.end.W-s.rot.W)*t), V: madd(s.rot.V, sub(m.end.V, s.rot.V), t)})
-		if !s.box {
+		if s.round() {
 			mid := scale(add(s.a, s.b), .5)
 			arm := rotate(q, unrotate(s.rot, sub(s.b, mid)))
 			s.a, s.b = sub(mid, arm), add(mid, arm)
@@ -29,7 +29,7 @@ func (m *hullMotion) at(t float32) shape {
 		}
 		s.rot = q
 	}
-	if s.box {
+	if !s.round() && !s.tri {
 		s.center = add(s.center, step)
 	} else {
 		s.a, s.b = add(s.a, step), add(s.b, step)
@@ -70,21 +70,32 @@ func (m *hullMotion) cast(other *hullMotion, limit float32, solver bool) sweepHi
 	}
 	relative := sub(a.delta, b.delta)
 	var sa, sb hullScratch
+	count := max(1, len(b.parts))
+	if len(b.parts) == 0 {
+		count = b.sh.pieces()
+	}
 	for i := range a.parts {
-		for j := range max(1, len(b.parts)) {
+		for j := range count {
 			t := float32(0)
 			for range 64 {
 				x, y := a.at(t), b.at(t)
+				parts, k := b.parts, j
+				if len(parts) == 0 {
+					y, k = y.piece(j), 0
+					if y.cvx != nil {
+						parts = y.cvx.solid
+					}
+				}
 				h := sa.solid(&x, a.parts, i, x.center)
 				var c contact // normal towards b
-				if !y.box && !y.tri {
+				if y.round() {
 					c = h.round(sub(y.a, x.center), sub(y.b, x.center), y.radius)
 				} else {
 					var target polytope
 					if y.tri {
 						target = trianglePoly(sub(y.a, x.center), sub(y.b, x.center), sub(y.c, x.center))
 					} else {
-						target = sb.solid(&y, b.parts, j, x.center).polytope
+						target = sb.solid(&y, parts, k, x.center).polytope
 					}
 					n, d, ok := target.contact(h.polytope, math.MaxFloat32)
 					if !ok {

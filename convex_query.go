@@ -198,6 +198,19 @@ func (parts Compound) Overlap(world physics.Space, position mgl32.Vec3, rotation
 
 func (q polytope) intersects(sp *space, s *shape, origin vec3, h *ConvexHull) bool {
 	switch {
+	case s.unbuilt():
+		return false
+	case s.parts != nil:
+		for i := range s.pieces() {
+			if p := s.piece(i); q.intersects(sp, &p, origin, h) {
+				return true
+			}
+		}
+		return false
+	case s.cvx != nil:
+		var scratch hullScratch
+		_, _, ok := q.penetration(scratch.solid(s, s.cvx.solid, 0, origin).polytope)
+		return ok
 	case s.tri:
 		return q.triangle(sub(s.a, origin), sub(s.b, origin), sub(s.c, origin))
 	case s.box:
