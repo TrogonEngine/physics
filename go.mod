@@ -6,7 +6,7 @@ toolchain go1.27.1
 
 require (
 	github.com/go-gl/mathgl v1.2.0
-	github.com/trogonengine/core v0.1.1-0.20261221221422-958362cd778f
+	github.com/trogonengine/core v0.2.2-0.20261223202418-4eff05723e50
 )
 
 require github.com/mlange-42/ark v0.8.3 // indirect

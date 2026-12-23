@@ -196,7 +196,7 @@ func (m *mover) depenetrate(pos vec3, onFloor *bool, floorN *vec3) vec3 {
 		var deepest contact
 		found := false
 		for _, i := range m.sp.cand {
-			c := m.sp.at(i).distance(p, q, m.b.Radius)
+			c := m.sp.distance(m.sp.at(i), p, q, m.b.Radius)
 			if c.dist < -1e-5 && (!found || c.dist < deepest.dist) {
 				deepest, found = c, true
 			}

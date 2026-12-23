@@ -16,7 +16,9 @@ func (d *dynamics) tread(sp *space, b *body, i int, old []manifold, with partner
 	}
 	sp.gather()
 	s := &sp.soil
-	if b.sh.parts != nil {
+	if parts := sp.parts(&b.sh); len(parts) > 0 {
+		sp.groundParts(&b.sh, parts, b.margin)
+	} else if b.sh.parts != nil {
 		s.kept = s.kept[:0]
 		for k := range b.sh.parts.parts {
 			p := b.sh.partOf(k)

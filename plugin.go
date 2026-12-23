@@ -82,6 +82,7 @@ type Plugin struct {
 	nested        []int32                                                   // writeBodies scratch
 	store         world.Store                                               //god3:borrowed
 	sp            *space                                                    //god3:borrowed
+	authored      world.View[CompoundShape, *CompoundShape]                 //god3:borrowed
 	cols          world.View[physics.Collider, *physics.Collider]           //god3:borrowed
 	globals       world.View[world.GlobalTransform, *world.GlobalTransform] //god3:borrowed
 	locals        world.View[world.Transform, *world.Transform]             //god3:borrowed
@@ -186,6 +187,7 @@ func (p *Plugin) Shutdown(*core.App) error {
 // Build registers the components, a Space on every world and the step.
 func (p *Plugin) Build(app *core.App) error {
 	if err := world.Register(app,
+		world.Define[CompoundShape](defaultCompoundShape()),
 		world.Define[physics.Collider](physics.DefaultCollider()),
 		world.Define[physics.CharacterBody](physics.DefaultCharacterBody()),
 		world.Define[physics.RigidBody](physics.DefaultRigidBody()),
@@ -205,7 +207,7 @@ func (p *Plugin) Build(app *core.App) error {
 			Name:      physics.SystemStep,
 			After:     []string{"world.propagate"},
 			Before:    []string{"world.flush"},
-			Reads:     core.Types(core.T[physics.Collider](), core.T[world.Parent]()),
+			Reads:     core.Types(core.T[physics.Collider](), core.T[CompoundShape](), core.T[world.Parent]()),
 			Writes:    core.Types(core.T[physics.CharacterBody](), core.T[physics.RigidBody](), core.T[physics.Joint](), core.T[world.Transform](), core.T[world.GlobalTransform]()),
 			WritesRes: core.Types(core.T[assets.Registry]()),
 			// It moves everything in the world's Space, which no system
@@ -240,6 +242,7 @@ func (sp *space) hash(h *core.StateHasher) {
 	}
 	sp.d.hash(h)
 	sp.hashGrounds(h)
+	sp.hashCompounds(h)
 }
 
 func byID(a, b shape) int { return compareUUID(a.id, b.id) }
@@ -259,6 +262,7 @@ func (p *Plugin) step(ctx *core.SystemCtx, w *core.World, s world.Store) {
 	if !ok {
 		return
 	}
+	p.authored = world.Read[CompoundShape](ctx, s)
 	p.cols = world.Read[physics.Collider](ctx, s)
 	// Scanning colliders only reads transforms. Opening a write view
 	// would invalidate cached scene data even in a stationary world.
@@ -273,10 +277,14 @@ func (p *Plugin) step(ctx *core.SystemCtx, w *core.World, s world.Store) {
 		p.locals, p.parents = world.View[world.Transform, *world.Transform]{}, world.View[world.Parent, *world.Parent]{}
 		p.rigid = world.View[physics.RigidBody, *physics.RigidBody]{}
 		p.joints = world.View[physics.Joint, *physics.Joint]{}
+		p.authored = world.View[CompoundShape, *CompoundShape]{}
 		p.cols, p.globals = world.View[physics.Collider, *physics.Collider]{}, world.View[world.GlobalTransform, *world.GlobalTransform]{}
 	}()
 
 	// Colliders.
+	if len(sp.compounds) != 0 {
+		p.pruneCompounds()
+	}
 	sp.grid.reset()
 	sp.prior, sp.kin = sp.kin, sp.prior[:0]
 	sp.crushed = sp.crushed[:0]
@@ -395,6 +403,7 @@ func (p *Plugin) step(ctx *core.SystemCtx, w *core.World, s world.Store) {
 func (p *Plugin) collider(e world.Entity) bool {
 	c, g := p.cols.Get(e), p.globals.Get(e)
 	m, last := p.sp.seen(e, p.store.ID(e), c, g)
+	p.sp.syncCompound(m.id, c, p.authored.Get(e))
 	if m.base.fromMesh != 0 && p.solidify(m) {
 		p.sp.loading++ // the world waits for it
 		m.scanAt = -1
@@ -512,7 +521,7 @@ func (sp *space) triggers() {
 				continue
 			}
 			for k := range run {
-				if overlaps(run[k].lo, run[k].hi, c.lo, c.hi) && shapesOverlap(&run[k], c) {
+				if overlaps(run[k].lo, run[k].hi, c.lo, c.hi) && sp.colliderOverlap(&run[k], c) {
 					sp.pairs = append(sp.pairs, pair{trigger: tr.id, other: c.id})
 					break
 				}
