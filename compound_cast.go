@@ -2,8 +2,6 @@
 
 package physics
 
-import "math"
-
 // motion describes one tick, or one query cast, in normalized time.
 // spin bounds the speed of any point due to rotation alone.
 type hullMotion struct {
@@ -69,6 +67,7 @@ func (m *hullMotion) cast(other *hullMotion, limit float32, solver bool) sweepHi
 		a, b = b, a
 	}
 	relative := sub(a.delta, b.delta)
+	speed := length(relative) + a.spin + b.spin
 	var sa, sb hullScratch
 	count := max(1, len(b.parts))
 	if len(b.parts) == 0 {
@@ -97,7 +96,10 @@ func (m *hullMotion) cast(other *hullMotion, limit float32, solver bool) sweepHi
 					} else {
 						target = sb.solid(&y, parts, k, x.center).polytope
 					}
-					n, d, ok := target.contact(h.polytope, math.MaxFloat32)
+					// A pair further apart than it can close in the time left
+					// cannot meet: one such axis ends the search.
+					reach := float32(float32(speed*(best.dist-t))*1.0001) + skin + 1e-4
+					n, d, ok := target.contact(h.polytope, reach)
 					if !ok {
 						break
 					}

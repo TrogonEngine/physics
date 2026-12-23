@@ -84,6 +84,34 @@ func (p polytope) project(n vec3) (float32, float32) {
 	return lo, hi
 }
 
+func (p polytope) bounds() (lo, hi vec3) {
+	lo, hi = p.points[0], p.points[0]
+	for _, v := range p.points[1:] {
+		lo, hi = vmin(lo, v), vmax(hi, v)
+	}
+	return lo, hi
+}
+
+// ball returns a ball inside p. Its normals name every face plane, perhaps
+// only up to sign, so the nearest support on either side bounds the radius.
+func (p polytope) ball() (vec3, float32) {
+	var c vec3
+	for _, v := range p.points {
+		c = add(c, v)
+	}
+	c = scale(c, 1/float32(len(p.points)))
+	r := float32(math.Inf(1))
+	for _, n := range p.normals {
+		lo, hi := p.project(n)
+		at := dot(c, n)
+		r = min(r, hi-at, at-lo)
+	}
+	if !(r > 0) || !finite(r) {
+		return c, 0
+	}
+	return c, r
+}
+
 func (a polytope) penetration(b polytope) (vec3, float32, bool) {
 	n, depth, ok := a.contact(b, 0)
 	if !ok || depth <= 0 {
@@ -98,6 +126,14 @@ func (a polytope) penetration(b polytope) (vec3, float32, bool) {
 func (a polytope) contact(b polytope, margin float32) (vec3, float32, bool) {
 	if len(a.points) == 0 || len(b.points) == 0 {
 		return vec3{}, 0, false
+	}
+	// Most pairs are far apart. Their bounds show it without an axis search.
+	al, ah := a.bounds()
+	bl, bh := b.bounds()
+	for i := range 3 {
+		if al[i]-bh[i] > margin || bl[i]-ah[i] > margin {
+			return vec3{}, 0, false
+		}
 	}
 	best := float32(math.Inf(1))
 	var normal vec3
@@ -126,9 +162,19 @@ func (a polytope) contact(b polytope, margin float32) (vec3, float32, bool) {
 			}
 		}
 	}
+	// The balls inside the two shapes bound the overlap on any axis from
+	// below. Skip the projections where that already exceeds the best.
+	ca, ra := a.ball()
+	cb, rb := b.ball()
+	between, inner := sub(cb, ca), ra+rb
+	slack := float32(1e-5 * (inner + length(between)))
 	for _, e := range a.edges {
 		for _, f := range b.edges {
-			if !overlap(cross(e, f)) {
+			n := cross(e, f)
+			if room := inner - best - slack; room > 0 && float32(room*room)*dot(n, n) > float32(dot(between, n)*dot(between, n)) {
+				continue
+			}
+			if !overlap(n) {
 				return vec3{}, 0, false
 			}
 		}
@@ -166,10 +212,7 @@ func (parts Compound) Overlap(world physics.Space, position mgl32.Vec3, rotation
 		if !valid {
 			return original, errors.New("physics: invalid convex part")
 		}
-		lo, hi := q.points[0], q.points[0]
-		for _, v := range q.points[1:] {
-			lo, hi = vmin(lo, v), vmax(hi, v)
-		}
+		lo, hi := q.bounds()
 		if !finite3(add(origin, lo)) || !finite3(add(origin, hi)) {
 			return original, errors.New("physics: compound bounds overflow")
 		}
