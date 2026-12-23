@@ -2,8 +2,8 @@ package flat
 
 import (
 	"math"
-	"slices"
 	"math/rand/v2"
+	"slices"
 	"testing"
 
 	"github.com/trogonengine/core/contracts/map2d"
