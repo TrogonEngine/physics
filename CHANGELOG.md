@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.2.0 - 2026-12-23
+
+### Added
+
+- feat(ragdoll): hand the pose over when a body gets up ([#39](https://github.com/TrogonEngine/physics/pull/39))
+- feat(flat): collide with tile maps ([#38](https://github.com/TrogonEngine/physics/pull/38))
+- feat: convex compounds, cloth, vehicles, damage and marine forces ([#36](https://github.com/TrogonEngine/physics/pull/36))
+
+[Full comparison](https://github.com/TrogonEngine/physics/compare/v0.1.1...v0.2.0)
+
 ## v0.1.1 - 2026-12-23
 
 ### Fixed
